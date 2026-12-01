@@ -126,7 +126,7 @@ function potentiel(r::Unitful.Length, θ::Float64, ϕ::Float64)
 	
 	for i in 1:length(kinds)
 		output += a * (a / r) ^ (ns[i] + 1) * (
-			vals[i] * (kinds[i] == :g ? cos(ms[i] * ϕ) : sin(ns[i] * ϕ))
+			vals[i] * (kinds[i] == :g ? cos(ms[i] * ϕ) : sin(ms[i] * ϕ))
 		) * Pnm[ns[i] + 1, ms[i] + 1]
 	end
 
@@ -227,7 +227,7 @@ function magnetic_field(r, θ, φ, ε=1.0e-2)
     ∂V_θ = (1/r) * (potentiel(r, θ + ε, φ) - potentiel(r, θ - ε, φ))
     ∂V_φ = 1.0 / (r * sin(θ)) * (potentiel(r, θ, φ + ε) - potentiel(r, θ, φ - ε))
     ∂V_r = (potentiel(r + ε * u"km", θ, φ) - potentiel(r - ε * u"km", θ, φ)) / u"km"
-    return [∂V_r; ∂V_θ; ∂V_φ] ./ 2ε
+    return .- [∂V_r; ∂V_θ; ∂V_φ] ./ 2ε
 end
 
 # ╔═╡ 2303d13b-ccb0-447f-a1d1-f62ad3855a23
