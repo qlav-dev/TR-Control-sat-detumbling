@@ -67,7 +67,7 @@ begin
     	kinds  = Symbol.(String.(sheet[rows, 1]))
         ns     = Int.(sheet[rows, 2])
         ms     = Int.(sheet[rows, 3])
-        vals   = Float64.(sheet[rows, 29]) * u"nT"
+        vals   = Float64.(sheet[rows, 29])
         (kinds, ns, ms, vals)
     end
 
@@ -78,60 +78,100 @@ begin
     const a = 6371.2u"km"
 
     """
-    Calcule la table des P_n^m(cosθ) semi-normalisés Schmidt, pour n=0..N, m=0..n.
+    Calcule la table des P_n^m(cosθ) et sa dérivées DE θ semi-normalisés Schmidt, pour n=0..N, m=0..n.
     Retourne une matrice P telle que P[n+1, m+1] = P_n^m(cosθ).
     """
-    function legendre_schmidt(N::Int, θ)
+    function legendre_schmidt_with_derivative(N::Int, θ)
         ct = cos(θ)
         st = sin(θ)
     
-        P = zeros(Float64, N+1, N+1)
+        P  = zeros(Float64, N+1, N+1)
+        dP = zeros(Float64, N+1, N+1)
+    
         P[1, 1] = 1.0
     
         @inbounds for n in 1:N
-            P[n+1, n+1] = sqrt((2n - 1) / (2n)) * st * P[n, n]
-            P[n+1, n] = sqrt(2n - 1) * ct * P[n, n]
+            # Diagonale : P_n^n
+            c = sqrt((2n - 1) / (2n))
     
+            P[n+1, n+1] = c * st * P[n, n]
+            dP[n+1, n+1] = c * (
+                ct * P[n, n] + st * dP[n, n]
+            )
+    
+            # Sous-diagonale : P_n^(n-1)
+            c = sqrt(2n - 1)
+    
+            P[n+1, n] = c * ct * P[n, n]
+            dP[n+1, n] = c * (
+                -st * P[n, n] + ct * dP[n, n]
+            )
+    
+            # Autres coefficients
             for m in 0:(n-2)
+                A = (2n - 1) / (n - m)
+                B = (n + m - 1) / (n - m)
+    
                 P[n+1, m+1] =
-                    ((2n - 1) / (n - m)) * ct * P[n, m+1] -
-                    ((n + m - 1) / (n - m)) * P[n-1, m+1]
+                    A * ct * P[n, m+1] -
+                    B * P[n-1, m+1]
+    
+                dP[n+1, m+1] =
+                    A * (-st * P[n, m+1] + ct * dP[n, m+1]) -
+                    B * dP[n-1, m+1]
             end
         end
     
-        return P
-    end
-
-    
-    # Calcul du potentiel magnetique à partir des données. 
-    function potentiel(r, θ, ϕ, Pnm)
-        output = 0.0u"km" * u"nT"
-        for i in eachindex(kinds)
-            output += a * (a / r)^(ns[i] + 1) *
-                vals[i] *
-                (kinds[i] == :g ? cos(ms[i]*ϕ) : sin(ms[i]*ϕ)) *
-                Pnm[ns[i]+1, ms[i]+1]
-        end
-    
-        return output
+        return P, dP
     end
 
     """
     Calcule le champ magnétique en r, θ, φ, depuis le potentiel magnétique scalaire en sphérique. Utilise la dérivée centrée
     """
     function magnetic_field(r, θ, φ, ε=1.0e-2)
+        P, dP = legendre_schmidt_with_derivative(MAXNS, θ)
 
-        
-        P_plus  = legendre_schmidt(MAXNS, θ + ε)
-        P_minus = legendre_schmidt(MAXNS, θ - ε)
-        P_zero  = legendre_schmidt(MAXNS, θ)
-        
-        ∂V_θ = (1/r) * (potentiel(r, θ + ε, φ, P_plus) - potentiel(r, θ - ε, φ, P_minus))
-        ∂V_φ = 1.0 / (r * sin(θ)) * (potentiel(r, θ, φ + ε, P_zero) - potentiel(r, θ, φ - ε, P_zero))
-        ∂V_r = (potentiel(r + ε * u"km", θ, φ, P_zero) - potentiel(r - ε * u"km", θ, φ, P_zero)) / u"km"
-        return .- SVector{3}([∂V_r; ∂V_θ; ∂V_φ]) ./ 2ε
+        q = a / r 
+        Br = 0.0
+        Bθ = 0.0
+        Bφ = 0.0
+
+        for i in 1:length(kinds)
+
+            gchs = (kinds[i] == :g ? cos(ms[i] * φ) : sin(ms[i] * φ))
+            n = ns[i]
+            qn2 = q^(n+2)
+            s = sin(θ)
+            
+            Br += (n+1) * qn2 * vals[i] * gchs * P[n + 1, ms[i] + 1]
+            Bθ += qn2 * vals[i] * gchs * s * dP[n + 1, ms[i] + 1]
+            Bφ += -(1/s) * qn2 * ms[i] * vals[i] * (kinds[i] == :g ? -sin(ms[i] * φ) : cos(ms[i] * φ)) * P[n + 1, ms[i] + 1]
+
+        end
+
+       return SVector{3}([Br, Bθ, Bφ] * u"nT")
     end
 end
+
+# ╔═╡ e999f121-dc45-4001-87e2-9d34c991efcb
+md"""
+Pour gagner en temps de calcul, on ne calcule jamais le potentiel. En effet, 
+
+$$\displaystyle V(r, \theta, \phi) = a \sum_{n=1}^N \left(\dfrac{a}{r}\right)^{n+1} \sum_{m=0}^n\left[g_n^m\cos(m\phi) + h_n^m\sin(m\phi) \right] P_n^m(\cos(\theta))$$
+
+et 
+
+$$\vec B = -\nabla V = -\left( \dfrac{\partial V}{\partial r}\hat e_{r} + \dfrac{1}{r} \dfrac{\partial V}{\partial \theta} \hat e_{\theta} + \dfrac{1}{r\sin \theta} \dfrac{\partial V}{\partial \varphi} \hat e_{\varphi} \right)$$
+
+Ainsi,
+
+$$B_{r} = -\dfrac{\partial V}{\partial r} = \sum_{n=1}^N (n+1)\left(\dfrac{a}{r}\right)^{n+2} \sum_{m=0}^n\left[g_n^m\cos(m\phi) + h_n^m\sin(n\phi) \right] P_n^m(\cos(\theta))$$
+
+$$B_\theta = -\dfrac{1}{r} \dfrac{\partial V}{\partial \theta} =  \sum_{n=1}^N \left(\dfrac{a}{r}\right)^{n+2} \sum_{m=0}^n\left[g_n^m\cos(m\phi) + h_n^m\sin(n\phi) \right] \sin(\theta) \dfrac{\partial P_n^m}{\partial X} (\cos(\theta))$$
+
+$$B_\varphi = -\dfrac{1}{r\sin \theta} \dfrac{\partial V}{\partial \varphi} = -\dfrac{1}{\sin \theta}\sum_{n=1}^N \left(\dfrac{a}{r}\right)^{n+2} \sum_{m=0}^nm\left[h_n^m\cos(n\phi) -g_n^m\sin(m\phi) \right] P_n^m(\cos(\theta))$$
+"""
+
 
 # ╔═╡ a77ebb89-1548-457f-a298-a0436c1f5dc9
 """
@@ -308,7 +348,7 @@ begin
     
     	r, θ, φ = cartesian_to_spherical(ves.position)
     
-    	k = 5.0u"s^(-1)"
+    	k = 200.0u"s^(-1)"
     	M = ves.J #### SI modifié, il faut alors modifier l'éq de ω !!
     
     	# On prend en compte le controle 
@@ -326,7 +366,7 @@ end
 # ╔═╡ e0e35ab4-d20f-4763-8490-d336674f5463
 # Calcul de la simulation
 begin
-	const N = 100000
+	const N = 1000
 	const dt = 3000.0u"ms" 
 	const write_N = 100 # écriture mémoire tous les write_N
 	
@@ -338,7 +378,7 @@ begin
 	for i in 1:N
 	    state = update_vessel(state, dt = dt)
 	    if i % write_N == 0
-	        push!(trajectory, state)      # `state` is a fresh object each step → safe
+	        push!(trajectory, state) 
 	    end
 	end
 
@@ -3749,6 +3789,7 @@ uuid = "23338594-aafe-5451-b93e-139f81909106"
 # ╠═5ece35e0-ed72-11f1-a9c2-0529ed64f266
 # ╟─7b440bea-3607-4594-9ad6-1042527bf4fb
 # ╠═7e4b1c88-4db0-4f44-b336-8c504a459657
+# ╟─e999f121-dc45-4001-87e2-9d34c991efcb
 # ╠═a77ebb89-1548-457f-a298-a0436c1f5dc9
 # ╠═9a203def-d320-4aae-ac5d-c26b3cfb2016
 # ╟─5c149545-f493-4960-8f3a-ea00a5f034b5
@@ -3762,7 +3803,7 @@ uuid = "23338594-aafe-5451-b93e-139f81909106"
 # ╠═c7d168b6-f697-4f50-b9a2-f8251f8451bf
 # ╠═f05a1fd2-143a-4f09-b70a-2027fb2664d5
 # ╠═e0e35ab4-d20f-4763-8490-d336674f5463
-# ╠═e211b1a6-c4dd-4138-817c-e06889e233fd
+# ╟─e211b1a6-c4dd-4138-817c-e06889e233fd
 # ╠═5bcb6503-a426-4c81-9215-2dafe6cd0366
 # ╟─00000000-0000-0000-0000-000000000001
 # ╟─00000000-0000-0000-0000-000000000002
