@@ -9,11 +9,14 @@ begin
 	using LinearAlgebra
 	import Integrals
 	import WGLMakie as Makie 
-	using Makie: Slider, Button
+	using Makie: Slider, Button, SliderGrid, Colorbar
 	
 	using Unitful
 	import XLSX
 	import OrdinaryDiffEq as ODE
+	using Printf:@sprintf
+
+	using StaticArrays
 end
 
 # ╔═╡ bb649f51-d037-4df1-aaad-dcf858f6094c
@@ -68,6 +71,10 @@ begin
         (kinds, ns, ms, vals)
     end
 
+    kinds, ns, ms, vals = geomagnetic_data
+
+    const MAXNS = maximum(ns)
+
     const a = 6371.2u"km"
 
     """
@@ -77,56 +84,52 @@ begin
     function legendre_schmidt(N::Int, θ)
         ct = cos(θ)
         st = sin(θ)
+    
         P = zeros(Float64, N+1, N+1)
+        P[1, 1] = 1.0
     
-        # Cas de base
-        P[1, 1] = 1.0                          # P_0^0
-    
-        for n in 1:N
-            # Diagonale : P_n^n
+        @inbounds for n in 1:N
             P[n+1, n+1] = sqrt((2n - 1) / (2n)) * st * P[n, n]
+            P[n+1, n] = sqrt(2n - 1) * ct * P[n, n]
     
-            # Première sous-diagonale : P_n^{n-1}
-            if n >= 1
-                P[n+1, n] = sqrt(2n - 1) * ct * P[n, n]
-            end
-    
-            # Cas général : m = 0 .. n-2
             for m in 0:(n-2)
-                P[n+1, m+1] = ((2n - 1) / (n - m)) * ct * P[n, m+1] -
-                              ((n + m - 1) / (n - m)) * P[n-1, m+1]
+                P[n+1, m+1] =
+                    ((2n - 1) / (n - m)) * ct * P[n, m+1] -
+                    ((n + m - 1) / (n - m)) * P[n-1, m+1]
             end
         end
     
         return P
     end
 
+    
     # Calcul du potentiel magnetique à partir des données. 
-    function potentiel(r::Unitful.Length, θ, ϕ)
-    	
-    	
-    	output = 0.0u"km" * u"nT"
+    function potentiel(r, θ, ϕ, Pnm)
+        output = 0.0u"km" * u"nT"
+        for i in eachindex(kinds)
+            output += a * (a / r)^(ns[i] + 1) *
+                vals[i] *
+                (kinds[i] == :g ? cos(ms[i]*ϕ) : sin(ms[i]*ϕ)) *
+                Pnm[ns[i]+1, ms[i]+1]
+        end
     
-    	kinds, ns, ms, vals = geomagnetic_data
-    	Pnm = legendre_schmidt(maximum(ns), θ)
-    	
-    	for i in 1:length(kinds)
-    		output += a * (a / r) ^ (ns[i] + 1) * (
-    			vals[i] * (kinds[i] == :g ? cos(ms[i] * ϕ) : sin(ms[i] * ϕ))
-    		) * Pnm[ns[i] + 1, ms[i] + 1]
-    	end
-    
-    	return output
+        return output
     end
 
     """
-    Calcule le champ magnétique en r, θ, φ, depuis le potentiel magnétique scalaire. Utilise la dérivée centrée
+    Calcule le champ magnétique en r, θ, φ, depuis le potentiel magnétique scalaire en sphérique. Utilise la dérivée centrée
     """
     function magnetic_field(r, θ, φ, ε=1.0e-2)
-        ∂V_θ = (1/r) * (potentiel(r, θ + ε, φ) - potentiel(r, θ - ε, φ))
-        ∂V_φ = 1.0 / (r * sin(θ)) * (potentiel(r, θ, φ + ε) - potentiel(r, θ, φ - ε))
-        ∂V_r = (potentiel(r + ε * u"km", θ, φ) - potentiel(r - ε * u"km", θ, φ)) / u"km"
-        return .- [∂V_r; ∂V_θ; ∂V_φ] ./ 2ε
+
+        
+        P_plus  = legendre_schmidt(MAXNS, θ + ε)
+        P_minus = legendre_schmidt(MAXNS, θ - ε)
+        P_zero  = legendre_schmidt(MAXNS, θ)
+        
+        ∂V_θ = (1/r) * (potentiel(r, θ + ε, φ, P_plus) - potentiel(r, θ - ε, φ, P_minus))
+        ∂V_φ = 1.0 / (r * sin(θ)) * (potentiel(r, θ, φ + ε, P_zero) - potentiel(r, θ, φ - ε, P_zero))
+        ∂V_r = (potentiel(r + ε * u"km", θ, φ, P_zero) - potentiel(r - ε * u"km", θ, φ, P_zero)) / u"km"
+        return .- SVector{3}([∂V_r; ∂V_θ; ∂V_φ]) ./ 2ε
     end
 end
 
@@ -136,22 +139,22 @@ Représentation du satellite / body
 """
 struct Vessel
     mass::typeof(1.0u"kg")                     # masse
-    ω::Vector{typeof(1.0u"rad/s")}             # Angular velocity vector ω in the frame of the vessel
-    position::Vector{typeof(1.0u"m")}          # En cartésien (car J aussi)
-    velocity::Vector{typeof(1.0u"m/s")}        # ...
-    acceleration::Vector{typeof(1.0u"m/s^2")}  # ...
-    J::Matrix{typeof(1.0u"kg*m^2")}            # Matrice d'intertie en cartésien
-    R::Matrix{Float64}                         # La matrice de rotation (sans dimension)
+    ω::SVector{3, typeof(1.0u"rad/s")}             # Angular velocity vector ω in the frame of the vessel
+    position::SVector{3, typeof(1.0u"m")}          # En cartésien (car J aussi)
+    velocity::SVector{3, typeof(1.0u"m/s")}        # ...
+    acceleration::SVector{3, typeof(1.0u"m/s^2")}  # ...
+    J::SMatrix{3, 3, typeof(1.0u"kg*m^2")}            # Matrice d'intertie en cartésien
+    R::SMatrix{3, 3, Float64}                         # La matrice de rotation (sans dimension)
 end
 
 # ╔═╡ 9a203def-d320-4aae-ac5d-c26b3cfb2016
 """
 Renvois la matrice antisymmétrique associée à un vecteur. 
 """
-function skew_mat(vec::Vector)
+function skew_mat(vec::SVector{3})
     x, y, z = vec
     zro = zero(z)
-    return [zro; -z; y;; z; zro; -x;; -y; x; zro]
+    return SMatrix{3,3}([zro; -z; y;; z; zro; -x;; -y; x; zro])
 end
 
 # ╔═╡ 5c149545-f493-4960-8f3a-ea00a5f034b5
@@ -165,39 +168,45 @@ Avec $M = J$ ou $M = I$, $0$ est globalement asymtotiquement stable.
 
 
 # ╔═╡ c15b6978-cf38-44d4-bc38-bb55b142f0cc
-function cartesian_to_spherical(vect::Vector)
+function cartesian_to_spherical(vect::SVector{3})
 	x, y, z = vect
 	r = LinearAlgebra.norm(vect, 2)
 	θ = π/2 - atan(z / (sqrt(x^2 + y^2)))
 	φ = atan(y, x)
 
-	return [r; θ; φ]
+	return SVector{3}([r, θ, φ])
 end
 
 # ╔═╡ b78dddd9-007e-40a2-9fb3-2a344cc87be0
-function spherical_to_cartesian(vect::Vector)
+function spherical_to_cartesian(vect::SVector{3})
 	r, θ, ϕ = vect
 	x = r * sin(θ) * cos(ϕ)
 	y = r * sin(θ) * sin(ϕ)
 	z = r * cos(θ)
-	return [x; y; z]
+	return SVector{3}([x, y, z])
 end
 
 # ╔═╡ ff53630a-8402-4671-a383-2ce0b8200fe2
 begin
+	const O = @SVector [0.0, 0.0, 0.0]
+	const e_x = @SVector [1, 0, 0]
+	const e_y = @SVector [0, 1, 0]
+	const e_z = @SVector [0, 0, 1]
+	
 	# Constantes
 	const G = 6.67430e-11 * u"m^3 * kg^-1 * s^-2" 
 	const earth_mass = 5.972e24 * u"kg" 
 	const earth_radius = 6371.0u"km"
+	const Ω_terre = 2.0 * π / (34*3600.0 + 56*60.0 + 4.1) * u"rad/s"
 	
 	# Données fixes du satellite
 	const mass = 10000.0u"kg"
 	const radius = 1.0u"m"
 	const height = 2.0u"m"
 	
-	const J_cylindre = [(mass/12)*(3*radius^2 + height^2) 0u"kg*m^2" 0u"kg*m^2";
+	const J_cylindre = SMatrix{3,3}([(mass/12)*(3*radius^2 + height^2) 0u"kg*m^2" 0u"kg*m^2";
 					      0u"kg*m^2" (mass/12)*(3*radius^2 + height^2) 0u"kg*m^2";
-					      0u"kg*m^2" 0u"kg*m^2" (0.5 * mass * radius^2)]
+					      0u"kg*m^2" 0u"kg*m^2" (0.5 * mass * radius^2)])
 
 	# Données de l'orbite (circulaire pour le moment)
 	orbit_height = 1000.0u"km"
@@ -206,12 +215,12 @@ begin
 	
 	body::Vessel = Vessel(
 		mass, # Mass
-		[.5u"rad/s"; 0.2u"rad/s"; 0.1u"rad/s"], # angular speed 
-		spherical_to_cartesian([orbit_height + earth_radius; π / 4 * u"rad"; 0.0u"rad"]), # Position
-		[0.0u"m*s^-1"; ν * u"m*s^-1"; 0.0u"m*s^-1"], # Velocity (Orbite a 7k km circulaire du centre, par kepler)
-		[0.0u"m*s^-2"; 0.0u"m*s^-2"; 0.0u"m*s^-2"], # Acceleration
+		SVector{3}([.1u"rad/s", 0.2u"rad/s", 0.1u"rad/s"]), # angular speed 
+		spherical_to_cartesian(SVector{3}([orbit_height + earth_radius, π / 4 * u"rad", 0.0u"rad"])), # Position
+		SVector{3}([0.0u"m*s^-1", ν * u"m*s^-1", 0.0u"m*s^-1"]), # Velocity (Orbite a 7k km circulaire du centre, par kepler)
+		SVector{3}([0.0u"m*s^-2", 0.0u"m*s^-2", 0.0u"m*s^-2"]), # Acceleration
 		J_cylindre, # Inertia matrix
-		  Float64.(LinearAlgebra.I(3)) * u"rad"  # Rotation matrix (b_i = Rb)
+		  SMatrix{3,3}([1.0 0.0 0.0; 0.0 1.0 0.0; 0.0 0.0 1.0]) # Rotation matrix (b_i = Rb)
 	)
 end
 
@@ -219,6 +228,9 @@ end
 function magnetic_field(vess::Vessel)
 	return magnetic_field(cartesian_to_spherical(vess.position)...)
 end
+
+# ╔═╡ ee7de608-7492-43c5-8848-90b2a0b19e33
+
 
 # ╔═╡ f007422f-436c-4309-acde-7622de5faa18
 md"""
@@ -241,38 +253,93 @@ Ainsi, d'un pas à l'autre, on conserve l'orthonormalité de $R$ (Par antisymmet
 
 """
 
+# ╔═╡ 9d5ad1b3-f6d9-4557-8579-6748ff54a58e
+md"""
+Il faut de plus prendre en compte la rotation de la terre. 
+Dans notre cas, on se place dans un référentiel en rotation d'axe fixe $$\Delta = P_{\text{sud}}P_{\text{nord}}$$ "en même temps que la terre", pour que la longitude reste correcte. 
+
+Ainsi, l'acceleration d'entrainement vaut 
+
+$\vec {a_e} = - \Omega_{\text{terre}}^2z\hat e_{r}$
+
+et coriolis vaut
+
+$\vec {a_c} = 2\Omega_{\text{terre}}\hat e_{z} \wedge \vec{v}$
+"""
+
 # ╔═╡ c7d168b6-f697-4f50-b9a2-f8251f8451bf
-function update_vessel(ves; dt = 0.01u"s")
-	R = ves.R * LinearAlgebra.exp(skew_mat(ves.ω) * dt)
+begin 
+    # Avec la formule de Rodrigues. e^{ω_× dt} = rotation_increment(ω, dt)
+	function rotation_increment(ω, dt)
+        θ = ω * dt
+        α = norm(θ)
+    
+        K = skew_mat(θ)
+    
+        if α < 1e-8
+            return I + K + 0.5 * K^2
+        end
+    
+        return I + (sin(α)/α)*K +
+               ((1-cos(α))/α^2)*K^2
+    end
 
-	# R_check = norm(R * R' - I)
-	# println(R_check)
-
-	# Comme le champ mag ne travaille pas 
-	acc = -G * earth_mass * ves.position / (norm(ves.position) ^ 3)
-
-	v = ves.velocity + dt * ves.acceleration # Choix discutable
-	pos = ves.position + dt * ves.velocity 
-
-	# à l'aide de la dynamique du système: On omet le controle pour le moment.
-	ω = ves.ω + dt * inv(ves.J) * ((ves.J * ves.ω) × ves.ω)
-	
-	return Vessel(ves.mass, ω, pos, v, acc, ves.J, R)
+    function update_vessel(ves; dt = 0.01u"s")
+    	R = ves.R * rotation_increment(ves.ω, dt)
+    	J = ves.J
+    
+    	# R_check = norm(R * R' - I)
+    	# println(R_check)
+    
+    	r = norm(ves.position)
+    
+    	# Acceleration d'entrainement et de coriolis
+    	a_e = -(Ω_terre ^ 2 )* ves.position[3] * ves.position / (r)
+    	a_c = 2Ω_terre * (e_z × ves.velocity)
+    
+    	# Comme le champ mag ne travaille pas 
+    	acc = -G * earth_mass * ves.position / (r ^ 3) - a_e - a_c
+    
+    	v = ves.velocity + dt * acc
+    	pos = ves.position + dt * v
+    
+    	# à l'aide de la dynamique du système: On omet le controle pour le moment.
+    	#ω = ves.ω + dt * inv(J) * ((J * ves.ω) × ves.ω)
+    
+    	r, θ, φ = cartesian_to_spherical(ves.position)
+    
+    	k = 5.0u"s^(-1)"
+    	M = ves.J #### SI modifié, il faut alors modifier l'éq de ω !!
+    
+    	# On prend en compte le controle 
+    	b = spherical_to_cartesian(ustrip.(u"T", magnetic_field(r, θ, φ)))
+    
+    	# Equation sur Ω réecrite en ω
+    	# Pour accelerer, b_×^2 x = b ^ (b ^ x)
+        
+    	ω = ves.ω + k * dt * cross(b, cross(b, ves.ω))
+    	
+    	return Vessel(ves.mass, ω, pos, v, acc, J, R)
+    end
 end
 
 # ╔═╡ e0e35ab4-d20f-4763-8490-d336674f5463
+# Calcul de la simulation
 begin
-	N = 25000
+	const N = 100000
+	const dt = 3000.0u"ms" 
+	const write_N = 100 # écriture mémoire tous les write_N
 	
-	trajectory = [body]
+	local state = body
+	trajectory = Vector{typeof(body)}()
+	sizehint!(trajectory, N ÷ write_N + 1)
+	push!(trajectory, state)
 	
 	for i in 1:N
-		if (i % 100 != 0)
-			trajectory[end] = update_vessel(trajectory[end])
-			continue
-		end
-			
-	    push!(trajectory, update_vessel(trajectory[end]))
+	    state = update_vessel(state, dt = dt)
+	    if i % write_N == 0
+	        push!(trajectory, state)      # `state` is a fresh object each step → safe
+	    end
 	end
 
 	iterations = 0:((length(trajectory)) - 1)
@@ -280,14 +347,22 @@ begin
 	X = [k.position[1] for k in trajectory]
 	Y = [k.position[2] for k in trajectory]
 	Z = [k.position[3] for k in trajectory]
-	
-	spherical = [cartesian_to_spherical([X[i], Y[i], Z[i]]) for i in eachindex(X)]
-	R = [s[1] for s in spherical]
-	θ = [ustrip(u"rad",s[2]) for s in spherical]
-	ϕ = [ustrip(u"rad",s[3]) for s in spherical]
 end
 
+# ╔═╡ f05a1fd2-143a-4f09-b70a-2027fb2664d5
+# ╠═╡ disabled = true
+#=╠═╡
+let
+	using BenchmarkTools
+
+	update_vessel(body, dt=dt) # warm-up
+	
+	@btime update_vessel($body, dt=$dt)
+end
+  ╠═╡ =#
+
 # ╔═╡ e211b1a6-c4dd-4138-817c-e06889e233fd
+# Affichage des résultats
 let
     # Earth radius
     Re = ustrip(u"km", earth_radius)
@@ -303,6 +378,19 @@ let
     # Main figure
     fig = Makie.Figure(size=(1400, 700))
 
+    # Slider
+    slidergrid = SliderGrid(fig[2, 1:2],
+    (label = "Temps", format = v -> @sprintf("%0.f", uconvert(u"s" ,(v - 1) * write_N * dt)), range = 1:length(trajectory), startvalue = 1, update_while_dragging = true)
+        ,)
+
+    s = slidergrid.sliders[1]
+    
+    # Label
+    lbl = Makie.Label(fig[3, 1:2], Makie.lift((t) -> "<ω> = $(trajectory[t].ω |> norm)", s.value), tellwidth=false,
+    halign=:left,
+    valign=:top,)
+
+
     # Trajectoire 3d
 
     ax1 = Makie.Axis3(
@@ -315,24 +403,38 @@ let
     )
 
     # Surface terrestre
-    u = range(0, 2π, length=100)
-    v = range(0, π, length=100)
-
-    xe = Re .* cos.(u) .* sin.(v)'
-    ye = Re .* sin.(u) .* sin.(v)'
-    ze = Re .* ones(length(u)) .* cos.(v)'
-
+    θg = range(0, π,  length=20)     # colatitude
+    ϕg = range(0, 2π, length=20)     # longitude
+    
+    xe = Re .* sin.(θg) .* cos.(ϕg)'
+    ye = Re .* sin.(θg) .* sin.(ϕg)'
+    ze = Re .* cos.(θg) .* ones(length(ϕg))'
+    
+    Bmag = [ustrip(u"nT", norm(magnetic_field(Re * u"km", θg[i] * u"rad", ϕg[j] * u"rad")))
+            for i in axes(xe,1), j in axes(xe,2)]
+    
     Makie.surface!(
         ax1, xe, ye, ze,
-        color=:dodgerblue,
-        alpha=0.6
+        color = Bmag,
+        colormap = :viridis, 
+        #colorrange = extrema(Bmag), 
+        colorrange=(2*10^4, 6*10^4),
+        alpha = 1.0,
     )
+
+    #Colorbar(fig[3, 1], ax1; label="B (nT)")
+
+    # Trajectoire de l'orbite
 
     Makie.lines!(
         ax1, Xkm, Ykm, Zkm,
         color=:red,
         linewidth=2
     )
+
+    # Marqueur pour le sat
+    Makie.meshscatter!(ax1, Makie.lift(t -> Makie.Point3f(Xkm[t], Ykm[t], Zkm[t]), s.value), color=:orange, markersize=200)
+
 
     # Vue locale du satellite, interactive (observables...)
 
@@ -342,19 +444,7 @@ let
         limits=(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0)
     )
 
-    # Slider
-    s = Slider(
-        fig[2,2],
-        range=1:length(trajectory),
-        startvalue=1,
-        update_while_dragging=true
-    )
-
-    # Basis vectors
-    O = [0.0, 0.0, 0.0]
-    e_x = [1.0, 0.0, 0.0]
-    e_y = [0.0, 1.0, 0.0]
-    e_z = [0.0, 0.0, 1.0]
+    time = s.value[] * write_N * dt # Temps à la valeur de s.
 
     x_tip = Makie.Observable(rotation[:,:,1] * e_x)
     y_tip = Makie.Observable(rotation[:,:,1] * e_y)
@@ -388,13 +478,14 @@ let
         )
     end
 
-    Makie.surface!(
-        ax2,
+    Makie.surface!(ax2,
         Makie.lift(c -> c[1], cylinder),
         Makie.lift(c -> c[2], cylinder),
         Makie.lift(c -> c[3], cylinder),
-        color=:dodgerblue,
-        alpha=0.6
+        color = :gray,
+        alpha = 0.5,
+        shading = Makie.MultiLightShading,
+        backlight = 1.0f0,   # prevents back faces from being lit dark
     )
 
     # Update basis vectors when slider moves
@@ -416,18 +507,23 @@ end
 # ╔═╡ 00000000-0000-0000-0000-000000000001
 PLUTO_PROJECT_TOML_CONTENTS = """
 [deps]
+BenchmarkTools = "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"
 Integrals = "de52edbc-65ea-441a-8357-d3a637375a31"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 Makie = "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"
 OrdinaryDiffEq = "1dea7af3-3e70-54e6-95c3-0bf5283fa5ed"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
 WGLMakie = "276b4fcb-3e11-5398-bf8b-a0c2d153d008"
 XLSX = "fdbf4ff8-1666-58a4-91e7-1b58723a45e0"
 
 [compat]
+BenchmarkTools = "~1.8.0"
 Integrals = "~5.5.4"
 Makie = "~0.24.17"
 OrdinaryDiffEq = "~7.8.1"
+StaticArrays = "~1.9.25"
 Unitful = "~1.27.0"
 WGLMakie = "~0.13.17"
 XLSX = "~0.13.4"
@@ -439,7 +535,7 @@ PLUTO_MANIFEST_TOML_CONTENTS = """
 
 julia_version = "1.13.4"
 manifest_format = "2.1"
-project_hash = "4c981ce8bbcd4f81dd8e46371ba0a852e304ee99"
+project_hash = "3003eb05307e3b7610ddd79bbf81c3a902a46f75"
 
 [[deps.ADTypes]]
 deps = ["PrecompileTools"]
@@ -641,6 +737,13 @@ git-tree-sha1 = "8c290a1b223deaeea9aea44b235d24546da8eb98"
 registries = "General"
 uuid = "18cc8868-cbac-4acf-b575-c8ff214dc66f"
 version = "1.4.0"
+
+[[deps.BenchmarkTools]]
+deps = ["Compat", "JSON", "Logging", "PrecompileTools", "Printf", "Profile", "Statistics", "UUIDs"]
+git-tree-sha1 = "9670d3febc2b6da60a0ae57846ba74670290653f"
+registries = "General"
+uuid = "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"
+version = "1.8.0"
 
 [[deps.BinaryHeaps]]
 deps = ["PrecompileTools"]
@@ -2613,6 +2716,11 @@ deps = ["Unicode"]
 uuid = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 version = "1.11.0"
 
+[[deps.Profile]]
+deps = ["StyledStrings"]
+uuid = "9abbd945-dff8-562f-b5e8-e1ebf5ef1b79"
+version = "1.11.0"
+
 [[deps.ProgressMeter]]
 deps = ["Printf"]
 git-tree-sha1 = "ce5ba3edfdeba107a721748d53b5f5887f415853"
@@ -3637,10 +3745,10 @@ uuid = "23338594-aafe-5451-b93e-139f81909106"
 
 # ╔═╡ Cell order:
 # ╟─bb649f51-d037-4df1-aaad-dcf858f6094c
-# ╠═e8c9d15f-a05f-424c-867f-45dae8d00f2c
+# ╟─e8c9d15f-a05f-424c-867f-45dae8d00f2c
 # ╠═5ece35e0-ed72-11f1-a9c2-0529ed64f266
 # ╟─7b440bea-3607-4594-9ad6-1042527bf4fb
-# ╟─7e4b1c88-4db0-4f44-b336-8c504a459657
+# ╠═7e4b1c88-4db0-4f44-b336-8c504a459657
 # ╠═a77ebb89-1548-457f-a298-a0436c1f5dc9
 # ╠═9a203def-d320-4aae-ac5d-c26b3cfb2016
 # ╟─5c149545-f493-4960-8f3a-ea00a5f034b5
@@ -3648,8 +3756,11 @@ uuid = "23338594-aafe-5451-b93e-139f81909106"
 # ╠═c15b6978-cf38-44d4-bc38-bb55b142f0cc
 # ╠═b78dddd9-007e-40a2-9fb3-2a344cc87be0
 # ╠═4b15a378-f8a5-449b-bd23-478710d2d887
+# ╠═ee7de608-7492-43c5-8848-90b2a0b19e33
 # ╟─f007422f-436c-4309-acde-7622de5faa18
+# ╟─9d5ad1b3-f6d9-4557-8579-6748ff54a58e
 # ╠═c7d168b6-f697-4f50-b9a2-f8251f8451bf
+# ╠═f05a1fd2-143a-4f09-b70a-2027fb2664d5
 # ╠═e0e35ab4-d20f-4763-8490-d336674f5463
 # ╠═e211b1a6-c4dd-4138-817c-e06889e233fd
 # ╠═5bcb6503-a426-4c81-9215-2dafe6cd0366
