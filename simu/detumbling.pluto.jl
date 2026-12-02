@@ -314,6 +314,7 @@ let
         limits=(-1.2Re, 1.2Re, -1.2Re, 1.2Re, -1.2Re, 1.2Re)
     )
 
+    # Surface terrestre
     u = range(0, 2π, length=100)
     v = range(0, π, length=100)
 
@@ -359,26 +360,10 @@ let
     y_tip = Makie.Observable(rotation[:,:,1] * e_y)
     z_tip = Makie.Observable(rotation[:,:,1] * e_z)
 
-    Makie.lines!(
-        ax2,
-        Makie.lift(t -> [O t], x_tip),
-        color=:red,
-        linewidth=3
-    )
+    Makie.lines!(ax2, Makie.lift(t -> [O t], x_tip), color=:red, linewidth=3)
+    Makie.lines!(ax2, Makie.lift(t -> [O t], y_tip), color=:green, linewidth=3)
+    Makie.lines!(ax2, Makie.lift(t -> [O t], z_tip), color=:blue, linewidth=3)
 
-    Makie.lines!(
-        ax2,
-        Makie.lift(t -> [O t], y_tip),
-        color=:green,
-        linewidth=3
-    )
-
-    Makie.lines!(
-        ax2,
-        Makie.lift(t -> [O t], z_tip),
-        color=:blue,
-        linewidth=3
-    )
 
     # Satellite cylinder
     u = range(0, 2π, length=100)
@@ -423,12 +408,6 @@ let
 
     fig
 end
-
-
-# ╔═╡ ff7692a2-8049-433b-83bc-9b4bb5c658cf
-
-
-# ╔═╡ 540b38ce-3382-4c32-b426-a97096ea9617
 
 
 # ╔═╡ 5bcb6503-a426-4c81-9215-2dafe6cd0366
@@ -3673,8 +3652,6 @@ uuid = "23338594-aafe-5451-b93e-139f81909106"
 # ╠═c7d168b6-f697-4f50-b9a2-f8251f8451bf
 # ╠═e0e35ab4-d20f-4763-8490-d336674f5463
 # ╠═e211b1a6-c4dd-4138-817c-e06889e233fd
-# ╠═ff7692a2-8049-433b-83bc-9b4bb5c658cf
-# ╠═540b38ce-3382-4c32-b426-a97096ea9617
 # ╠═5bcb6503-a426-4c81-9215-2dafe6cd0366
 # ╟─00000000-0000-0000-0000-000000000001
 # ╟─00000000-0000-0000-0000-000000000002
