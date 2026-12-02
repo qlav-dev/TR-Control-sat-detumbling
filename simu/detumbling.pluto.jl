@@ -8,7 +8,9 @@ using InteractiveUtils
 begin
 	using LinearAlgebra
 	import Integrals
-	import CairoMakie as Makie 
+	import WGLMakie as Makie 
+	using Makie: Slider, Button
+	
 	using Unitful
 	import XLSX
 	import OrdinaryDiffEq as ODE
@@ -16,6 +18,29 @@ end
 
 # ╔═╡ bb649f51-d037-4df1-aaad-dcf858f6094c
 md"""Import des modules"""
+
+# ╔═╡ e8c9d15f-a05f-424c-867f-45dae8d00f2c
+let
+# configuration de pluto
+html"""
+<style>
+/* Wider overall notebook */
+main {
+    max-width: 85% !important;
+    width: 85% !important;
+    margin-left: auto !important;
+    margin-right: auto !important;
+}
+
+/* Keep cells centered */
+pluto-cell {
+    max-width: 100% !important;
+    margin-left: auto !important;
+    margin-right: auto !important;
+}
+</style>
+"""
+end
 
 # ╔═╡ 7b440bea-3607-4594-9ad6-1042527bf4fb
 md"""Fonctions associés au champ magnétique.
@@ -144,7 +169,7 @@ function cartesian_to_spherical(vect::Vector)
 	x, y, z = vect
 	r = LinearAlgebra.norm(vect, 2)
 	θ = π/2 - atan(z / (sqrt(x^2 + y^2)))
-	φ = x > 0.0u"m" ? atan(y / x) : (π + atan(y / x))
+	φ = atan(y, x)
 
 	return [r; θ; φ]
 end
@@ -160,22 +185,33 @@ end
 
 # ╔═╡ ff53630a-8402-4671-a383-2ce0b8200fe2
 begin
+	# Constantes
+	const G = 6.67430e-11 * u"m^3 * kg^-1 * s^-2" 
+	const earth_mass = 5.972e24 * u"kg" 
+	const earth_radius = 6371.0u"km"
+	
 	# Données fixes du satellite
 	const mass = 10000.0u"kg"
 	const radius = 1.0u"m"
 	const height = 2.0u"m"
+	
 	const J_cylindre = [(mass/12)*(3*radius^2 + height^2) 0u"kg*m^2" 0u"kg*m^2";
 					      0u"kg*m^2" (mass/12)*(3*radius^2 + height^2) 0u"kg*m^2";
 					      0u"kg*m^2" 0u"kg*m^2" (0.5 * mass * radius^2)]
 
+	# Données de l'orbite (circulaire pour le moment)
+	orbit_height = 1000.0u"km"
+	const ν = ustrip(u"m/s", sqrt(earth_mass*G / (orbit_height + earth_radius))) # Vitesse orb circ
+
+	
 	body::Vessel = Vessel(
-		mass,
-		[5.0u"rad/s"; 14.0u"rad/s"; 2.0u"rad/s"],
-		spherical_to_cartesian([7000.0u"km"; π/2 * u"rad"; 0.0u"rad"]),
-		[0.0u"m*s^-1"; 0.0u"m*s^-1"; 0.0u"m*s^-1"],
-		[0.0u"m*s^-2"; 0.0u"m*s^-2"; 0.0u"m*s^-2"],
-		J_cylindre,
-		  Float64.(LinearAlgebra.I(3)) * u"rad" 
+		mass, # Mass
+		[.5u"rad/s"; 0.2u"rad/s"; 0.1u"rad/s"], # angular speed 
+		spherical_to_cartesian([orbit_height + earth_radius; π / 4 * u"rad"; 0.0u"rad"]), # Position
+		[0.0u"m*s^-1"; ν * u"m*s^-1"; 0.0u"m*s^-1"], # Velocity (Orbite a 7k km circulaire du centre, par kepler)
+		[0.0u"m*s^-2"; 0.0u"m*s^-2"; 0.0u"m*s^-2"], # Acceleration
+		J_cylindre, # Inertia matrix
+		  Float64.(LinearAlgebra.I(3)) * u"rad"  # Rotation matrix (b_i = Rb)
 	)
 end
 
@@ -184,15 +220,33 @@ function magnetic_field(vess::Vessel)
 	return magnetic_field(cartesian_to_spherical(vess.position)...)
 end
 
-# ╔═╡ 107bbc2a-677b-4399-b0d8-4a097bca4896
-begin
-	G = 6.67430e-11 * u"m^3 * kg^-1 * s^-2" 
-	earth_mass = 5.972e24 * u"kg" 
-end
+# ╔═╡ f007422f-436c-4309-acde-7622de5faa18
+md"""
+On cherche un schéma de résolution suffisament précis.
+
+$$\dot R(t) = R(t)\omega_{\times}(t)$$ 
+
+Donc $$R(t+dt)=R(t)+R(t)\omega_{\times}(t)dt$$
+
+En première approximation, on a
+
+$$\omega_{\times}(t+dt)=\omega_{\times}(t)+dt\dot\omega_{\times}(t)$$
+
+Donc à l'ordre 1, $$\dot\omega_{\times}(t)\simeq 0$$,
+
+$$R(t+dt)\simeq R(t)\exp(\omega_{\times}dt)$$
+
+Ainsi, d'un pas à l'autre, on conserve l'orthonormalité de $R$ (Par antisymmetrie de $\omega_{\times}$)
+
+
+"""
 
 # ╔═╡ c7d168b6-f697-4f50-b9a2-f8251f8451bf
-function update_vessel(ves; dt = 1u"s")
-	R = ves.R * (I + dt * skew_mat(ves.ω))
+function update_vessel(ves; dt = 0.01u"s")
+	R = ves.R * LinearAlgebra.exp(skew_mat(ves.ω) * dt)
+
+	# R_check = norm(R * R' - I)
+	# println(R_check)
 
 	# Comme le champ mag ne travaille pas 
 	acc = -G * earth_mass * ves.position / (norm(ves.position) ^ 3)
@@ -208,38 +262,195 @@ end
 
 # ╔═╡ e0e35ab4-d20f-4763-8490-d336674f5463
 begin
-	N = 100
-	iterations = 0:N
+	N = 25000
 	
 	trajectory = [body]
 	
 	for i in 1:N
+		if (i % 100 != 0)
+			trajectory[end] = update_vessel(trajectory[end])
+			continue
+		end
+			
 	    push!(trajectory, update_vessel(trajectory[end]))
 	end
 
-	p1 = Makie.plot(iterations, [k.position[1] for k in trajectory])
+	iterations = 0:((length(trajectory)) - 1)
 
-	# Makie.plot!(p1, iterations, y, label="y")
-	# Makie.plot!(p1, iterations, z, label="z")
+	X = [k.position[1] for k in trajectory]
+	Y = [k.position[2] for k in trajectory]
+	Z = [k.position[3] for k in trajectory]
 	
-	p1
+	spherical = [cartesian_to_spherical([X[i], Y[i], Z[i]]) for i in eachindex(X)]
+	R = [s[1] for s in spherical]
+	θ = [ustrip(u"rad",s[2]) for s in spherical]
+	ϕ = [ustrip(u"rad",s[3]) for s in spherical]
 end
+
+# ╔═╡ e211b1a6-c4dd-4138-817c-e06889e233fd
+let
+    # Earth radius
+    Re = ustrip(u"km", earth_radius)
+
+    # Convert trajectory to km
+    Xkm = ustrip.(u"km", X)
+    Ykm = ustrip.(u"km", Y)
+    Zkm = ustrip.(u"km", Z)
+
+    # Satellite rotations
+    rotation = cat([k.R for k in trajectory]..., dims=3) # 3x3xN
+
+    # Main figure
+    fig = Makie.Figure(size=(1400, 700))
+
+    # Trajectoire 3d
+
+    ax1 = Makie.Axis3(
+        fig[1,1],
+        xlabel="x (km)",
+        ylabel="y (km)",
+        zlabel="z (km)",
+        aspect=:data,
+        limits=(-1.2Re, 1.2Re, -1.2Re, 1.2Re, -1.2Re, 1.2Re)
+    )
+
+    u = range(0, 2π, length=100)
+    v = range(0, π, length=100)
+
+    xe = Re .* cos.(u) .* sin.(v)'
+    ye = Re .* sin.(u) .* sin.(v)'
+    ze = Re .* ones(length(u)) .* cos.(v)'
+
+    Makie.surface!(
+        ax1, xe, ye, ze,
+        color=:dodgerblue,
+        alpha=0.6
+    )
+
+    Makie.lines!(
+        ax1, Xkm, Ykm, Zkm,
+        color=:red,
+        linewidth=2
+    )
+
+    # Vue locale du satellite, interactive (observables...)
+
+    ax2 = Makie.Axis3(
+        fig[1,2],
+        aspect=:data,
+        limits=(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0)
+    )
+
+    # Slider
+    s = Slider(
+        fig[2,2],
+        range=1:length(trajectory),
+        startvalue=1,
+        update_while_dragging=true
+    )
+
+    # Basis vectors
+    O = [0.0, 0.0, 0.0]
+    e_x = [1.0, 0.0, 0.0]
+    e_y = [0.0, 1.0, 0.0]
+    e_z = [0.0, 0.0, 1.0]
+
+    x_tip = Makie.Observable(rotation[:,:,1] * e_x)
+    y_tip = Makie.Observable(rotation[:,:,1] * e_y)
+    z_tip = Makie.Observable(rotation[:,:,1] * e_z)
+
+    Makie.lines!(
+        ax2,
+        Makie.lift(t -> [O t], x_tip),
+        color=:red,
+        linewidth=3
+    )
+
+    Makie.lines!(
+        ax2,
+        Makie.lift(t -> [O t], y_tip),
+        color=:green,
+        linewidth=3
+    )
+
+    Makie.lines!(
+        ax2,
+        Makie.lift(t -> [O t], z_tip),
+        color=:blue,
+        linewidth=3
+    )
+
+    # Satellite cylinder
+    u = range(0, 2π, length=100)
+    v = range(0, 1, length=2)
+
+    radius = 0.4
+    length_cylinder = 1.0
+
+    cylinder = Makie.lift(s.value) do idx
+        R = rotation[:,:,idx]
+
+        Xc = [radius*cos(a) for a in u, b in v]
+        Yc = [radius*sin(a) for a in u, b in v]
+        Zc = [length_cylinder*(b - 0.5) for a in u, b in v]
+
+        pts = R * hcat(vec(Xc), vec(Yc), vec(Zc))'
+
+        (
+            reshape(pts[1,:], length(u), length(v)),
+            reshape(pts[2,:], length(u), length(v)),
+            reshape(pts[3,:], length(u), length(v))
+        )
+    end
+
+    Makie.surface!(
+        ax2,
+        Makie.lift(c -> c[1], cylinder),
+        Makie.lift(c -> c[2], cylinder),
+        Makie.lift(c -> c[3], cylinder),
+        color=:dodgerblue,
+        alpha=0.6
+    )
+
+    # Update basis vectors when slider moves
+    Makie.on(s.value) do idx
+        R = rotation[:,:,idx]
+
+        x_tip[] = R * e_x
+        y_tip[] = R * e_y
+        z_tip[] = R * e_z
+    end
+
+    fig
+end
+
+
+# ╔═╡ ff7692a2-8049-433b-83bc-9b4bb5c658cf
+
+
+# ╔═╡ 540b38ce-3382-4c32-b426-a97096ea9617
+
+
+# ╔═╡ 5bcb6503-a426-4c81-9215-2dafe6cd0366
+
 
 # ╔═╡ 00000000-0000-0000-0000-000000000001
 PLUTO_PROJECT_TOML_CONTENTS = """
 [deps]
-CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
 Integrals = "de52edbc-65ea-441a-8357-d3a637375a31"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+Makie = "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"
 OrdinaryDiffEq = "1dea7af3-3e70-54e6-95c3-0bf5283fa5ed"
 Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
+WGLMakie = "276b4fcb-3e11-5398-bf8b-a0c2d153d008"
 XLSX = "fdbf4ff8-1666-58a4-91e7-1b58723a45e0"
 
 [compat]
-CairoMakie = "~0.15.17"
 Integrals = "~5.5.4"
+Makie = "~0.24.17"
 OrdinaryDiffEq = "~7.8.1"
 Unitful = "~1.27.0"
+WGLMakie = "~0.13.17"
 XLSX = "~0.13.4"
 """
 
@@ -249,7 +460,7 @@ PLUTO_MANIFEST_TOML_CONTENTS = """
 
 julia_version = "1.13.4"
 manifest_format = "2.1"
-project_hash = "b682f6d5fa47a81908df1fdb0b078c36b2bcdd12"
+project_hash = "4c981ce8bbcd4f81dd8e46371ba0a852e304ee99"
 
 [[deps.ADTypes]]
 deps = ["PrecompileTools"]
@@ -271,20 +482,23 @@ registries = "General"
 uuid = "14f7f29c-3bd6-536c-9a0b-7339e30b5a3e"
 version = "0.5.4"
 
+[[deps.ANSIColoredPrinters]]
+git-tree-sha1 = "574baf8110975760d391c710b6341da1afa48d8c"
+registries = "General"
+uuid = "a4c015fc-c6ff-483c-b24f-f7ea428134e9"
+version = "0.0.1"
+
 [[deps.AbstractFFTs]]
 deps = ["LinearAlgebra"]
 git-tree-sha1 = "d92ad398961a3ed262d8bf04a1a2b8340f915fef"
 registries = "General"
 uuid = "621f4979-c628-5d54-868e-fcf4e3e8185c"
 version = "1.5.0"
+weakdeps = ["ChainRulesCore", "Test"]
 
     [deps.AbstractFFTs.extensions]
     AbstractFFTsChainRulesCoreExt = "ChainRulesCore"
     AbstractFFTsTestExt = "Test"
-
-    [deps.AbstractFFTs.weakdeps]
-    ChainRulesCore = "d360d2e6-b24c-11e9-a2a3-2a2ae2dbcce4"
-    Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [[deps.AbstractTrees]]
 git-tree-sha1 = "2d9c9a55f9c93e8887ad391fbae72f8ef55e1177"
@@ -456,6 +670,20 @@ registries = "General"
 uuid = "b2a6c25c-c996-4615-94ab-6e519ffb8690"
 version = "1.1.0"
 
+[[deps.Bonito]]
+deps = ["ANSIColoredPrinters", "Base64", "CodecZlib", "Colors", "CommonMark", "Dates", "Deno_jll", "HTTP", "Hyperscript", "JSON", "LinearAlgebra", "Markdown", "MbedTLS", "MsgPack", "Observables", "OrderedCollections", "PrecompileTools", "Random", "RelocatableFolders", "SHA", "Scratch", "Sockets", "Tables", "ThreadPools", "URIs", "UUIDs", "WidgetsBase"]
+git-tree-sha1 = "01445a24f0301f56451a47bfc8da46f0d498146a"
+registries = "General"
+uuid = "824d6782-a2ef-11e9-3a09-e5662e0c26f8"
+version = "5.3.1"
+
+    [deps.Bonito.extensions]
+    BonitoDocumenterExt = ["Documenter", "MarkdownAST"]
+
+    [deps.Bonito.weakdeps]
+    Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
+    MarkdownAST = "d0879d2d-cac2-40c8-9cee-1863dc0c7391"
+
 [[deps.BracketingNonlinearSolve]]
 deps = ["CommonSolve", "ConcreteStructs", "NonlinearSolveBase", "PrecompileTools", "Reexport", "SciMLBase", "SciMLLogging"]
 git-tree-sha1 = "c917f124ae6c36554c4fc5df46c3f8d6e1bda78d"
@@ -498,20 +726,6 @@ git-tree-sha1 = "47c2237c07bf37534f620515e28cc6cf021e6913"
 registries = "General"
 uuid = "4e9b3aee-d8a1-5a3d-ad8b-7d824db253f0"
 version = "1.0.3+0"
-
-[[deps.Cairo]]
-deps = ["Cairo_jll", "Colors", "Glib_jll", "Graphics", "Libdl", "Pango_jll"]
-git-tree-sha1 = "71aa551c5c33f1a4415867fe06b7844faadb0ae9"
-registries = "General"
-uuid = "159f3aea-2a34-519c-b102-8c37f9878175"
-version = "1.1.1"
-
-[[deps.CairoMakie]]
-deps = ["CRC32c", "Cairo", "Cairo_jll", "Colors", "FileIO", "FreeType", "FreeType2_jll", "GeometryBasics", "LinearAlgebra", "Makie", "PrecompileTools"]
-git-tree-sha1 = "2d9e0c818e6e5af309192a5b3638c8848c7119b5"
-registries = "General"
-uuid = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
-version = "0.15.17"
 
 [[deps.Cairo_jll]]
 deps = ["Artifacts", "Bzip2_jll", "CompilerSupportLibraries_jll", "Fontconfig_jll", "FreeType2_jll", "Glib_jll", "JLLWrappers", "Libdl", "Pixman_jll", "Xorg_libXext_jll", "Xorg_libXrender_jll", "Zlib_jll", "libpng_jll"]
@@ -600,6 +814,21 @@ git-tree-sha1 = "c761b00e7755700f9cdf5b02039939d1359330e1"
 registries = "General"
 uuid = "861a8166-3701-5b0c-9a16-15d98fcdc6aa"
 version = "1.1.0"
+
+[[deps.CommonMark]]
+deps = ["PrecompileTools"]
+git-tree-sha1 = "7c8fe02c7eb6fe22e89d3990123a2a931ca8fcfb"
+registries = "General"
+uuid = "a80b9123-70ca-4bc0-993e-6e3bcb318db6"
+version = "1.0.4"
+
+    [deps.CommonMark.extensions]
+    CommonMarkMarkdownASTExt = "MarkdownAST"
+    CommonMarkMarkdownExt = "Markdown"
+
+    [deps.CommonMark.weakdeps]
+    Markdown = "d6f4376e-aef5-505a-96c1-9c027394607a"
+    MarkdownAST = "d0879d2d-cac2-40c8-9cee-1863dc0c7391"
 
 [[deps.CommonSolve]]
 deps = ["PrecompileTools"]
@@ -730,6 +959,13 @@ git-tree-sha1 = "9e2f36d3c96a820c678f2f1f1782582fcf685bae"
 registries = "General"
 uuid = "8bb1440f-4735-579b-a4ab-409b98df4dab"
 version = "1.9.1"
+
+[[deps.Deno_jll]]
+deps = ["Artifacts", "JLLWrappers", "Libdl"]
+git-tree-sha1 = "cd6756e833c377e0ce9cd63fb97689a255f12323"
+registries = "General"
+uuid = "04572ae6-984a-583e-9378-9577a1c2574d"
+version = "1.33.4+0"
 
 [[deps.DiffEqBase]]
 deps = ["ArrayInterface", "BracketingNonlinearSolve", "DocStringExtensions", "FastBroadcast", "FastClosures", "FastPower", "FunctionWrappers", "FunctionWrappersWrappers", "LinearAlgebra", "Logging", "Markdown", "MuladdMacro", "PrecompileTools", "Printf", "RecursiveArrayTools", "Reexport", "RespecializeParams", "SciMLBase", "SciMLLogging", "SciMLOperators", "SciMLStructures", "Setfield", "StaticArraysCore", "SymbolicIndexingInterface", "TruncatedStacktraces"]
@@ -1021,12 +1257,10 @@ git-tree-sha1 = "6621fef488e496356c9c9625d0562c12a6070819"
 registries = "General"
 uuid = "5789e2e9-d7fb-5bc7-8068-2c6fae9b9549"
 version = "1.20.0"
+weakdeps = ["HTTP"]
 
     [deps.FileIO.extensions]
     HTTPExt = "HTTP"
-
-    [deps.FileIO.weakdeps]
-    HTTP = "cd3eb016-35fb-5094-929b-558a96fad6f3"
 
 [[deps.FilePaths]]
 deps = ["FilePathsBase", "MacroTools", "Reexport"]
@@ -1051,14 +1285,11 @@ git-tree-sha1 = "3bab2c5aa25e7840a4b065805c0cdfc01f3068d2"
 registries = "General"
 uuid = "48062228-2e41-5def-b9a4-89aafe57970f"
 version = "0.9.24"
+weakdeps = ["Mmap", "Test"]
 
     [deps.FilePathsBase.extensions]
     FilePathsBaseMmapExt = "Mmap"
     FilePathsBaseTestExt = "Test"
-
-    [deps.FilePathsBase.weakdeps]
-    Mmap = "a63ad114-7e13-5084-954f-fe012c677804"
-    Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [[deps.FileWatching]]
 uuid = "7b1f6079-737a-58dc-b8bc-7a2ca5c1b5ee"
@@ -1152,10 +1383,10 @@ version = "4.1.1"
 
 [[deps.FreeType2_jll]]
 deps = ["Artifacts", "Bzip2_jll", "JLLWrappers", "Libdl", "Zlib_jll"]
-git-tree-sha1 = "70329abc09b886fd2c5d94ad2d9527639c421e3e"
+git-tree-sha1 = "d95a7a3a7e0f2fffc6291bd33035830aab01310b"
 registries = "General"
 uuid = "d7e528f0-a631-5988-bf34-fe36492bcfd7"
-version = "2.14.3+1"
+version = "2.15.0+0"
 
 [[deps.FreeTypeAbstraction]]
 deps = ["BaseDirs", "ColorVectorSpace", "Colors", "FreeType", "GeometryBasics", "Mmap"]
@@ -1250,13 +1481,6 @@ registries = "General"
 uuid = "7746bdde-850d-59dc-9ae8-88ece973131d"
 version = "2.90.2+0"
 
-[[deps.Graphics]]
-deps = ["Colors", "LinearAlgebra", "NaNMath"]
-git-tree-sha1 = "a641238db938fff9b2f60d08ed9030387daf428c"
-registries = "General"
-uuid = "a2bd30eb-e257-5431-a919-1863eab51364"
-version = "1.1.3"
-
 [[deps.Graphite2_jll]]
 deps = ["Artifacts", "JLLWrappers", "Libdl"]
 git-tree-sha1 = "69ffb934a5c5b7e086a0b4fee3427db2556fba6e"
@@ -1277,6 +1501,13 @@ git-tree-sha1 = "8ee627fb73ecba0b5254158b04d4745611b404a1"
 registries = "General"
 uuid = "19dc6840-f33b-545b-b366-655c7e3ffd49"
 version = "1.8.0"
+
+[[deps.HTTP]]
+deps = ["Base64", "CodecZlib", "Dates", "EnumX", "Logging", "PrecompileTools", "Random", "Reseau", "SHA", "TranscodingStreams", "URIs", "UUIDs", "Zlib_jll"]
+git-tree-sha1 = "48d59dc5887b523cc3c6d388f3ce79e51b67cc48"
+registries = "General"
+uuid = "cd3eb016-35fb-5094-929b-558a96fad6f3"
+version = "2.16.0"
 
 [[deps.HarfBuzz_jll]]
 deps = ["Artifacts", "Cairo_jll", "Fontconfig_jll", "FreeType2_jll", "Glib_jll", "Graphite2_jll", "JLLWrappers", "Libdl", "Libffi_jll"]
@@ -1303,6 +1534,13 @@ git-tree-sha1 = "c28dceeadc1c9c699656a3ac9d63f79cfaa17472"
 registries = "General"
 uuid = "34004b35-14d8-5ef3-9330-4cdb6864b03a"
 version = "0.3.31"
+
+[[deps.Hyperscript]]
+deps = ["Test"]
+git-tree-sha1 = "179267cfa5e712760cd43dcae385d7ea90cc25a4"
+registries = "General"
+uuid = "47d2ed2b-36de-50cf-bf87-49c2cf4b8b91"
+version = "0.0.5"
 
 [[deps.ImageAxes]]
 deps = ["AxisArrays", "ImageBase", "ImageCore", "Reexport", "SimpleTraits"]
@@ -1477,14 +1715,11 @@ git-tree-sha1 = "5cc6ad3e2bfc75a11eed92632ee341d37f4a4536"
 registries = "General"
 uuid = "3587e190-3f89-42d0-90ee-14403ec27112"
 version = "0.1.18"
+weakdeps = ["Dates", "Test"]
 
     [deps.InverseFunctions.extensions]
     InverseFunctionsDatesExt = "Dates"
     InverseFunctionsTestExt = "Test"
-
-    [deps.InverseFunctions.weakdeps]
-    Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
-    Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [[deps.IrrationalConstants]]
 git-tree-sha1 = "d22e8bdb3f03c300a103ff23c0dd5a654c6701de"
@@ -1908,6 +2143,20 @@ weakdeps = ["SparseArrays"]
     [deps.MaybeInplace.extensions]
     MaybeInplaceSparseArraysExt = "SparseArrays"
 
+[[deps.MbedTLS]]
+deps = ["Dates", "MbedTLS_jll", "MozillaCACerts_jll", "NetworkOptions", "Random", "Sockets"]
+git-tree-sha1 = "0e4b139a1f0f0b8c054fcdfd3be5f610cfb8c787"
+registries = "General"
+uuid = "739be429-bea8-5141-9913-cc70e7f3736d"
+version = "1.2.0"
+
+[[deps.MbedTLS_jll]]
+deps = ["Artifacts", "JLLWrappers", "Libdl"]
+git-tree-sha1 = "ff69a2b1330bcb730b9ac1ab7dd680176f5896b8"
+registries = "General"
+uuid = "c8ffd9c3-330d-5841-b78e-0817d7145fa1"
+version = "2.28.1010+0"
+
 [[deps.Missings]]
 deps = ["DataAPI"]
 git-tree-sha1 = "d9d20d6eb2a3290ba5c70a1c013b45305cc39c9e"
@@ -1940,6 +2189,13 @@ version = "0.3.4"
 [[deps.MozillaCACerts_jll]]
 uuid = "14a3606d-f60d-562e-9121-12d972cd8159"
 version = "2026.11.5"
+
+[[deps.MsgPack]]
+deps = ["Serialization"]
+git-tree-sha1 = "efdce2e606ce3d8eb9d92cf41d47cee77f733f64"
+registries = "General"
+uuid = "99f44e22-a591-53d1-9472-aa23ef4bd671"
+version = "1.3.1"
 
 [[deps.MuladdMacro]]
 deps = ["PrecompileTools"]
@@ -2275,13 +2531,6 @@ registries = "General"
 uuid = "5432bcbf-9aad-5242-b902-cca2824c8663"
 version = "0.5.12"
 
-[[deps.Pango_jll]]
-deps = ["Artifacts", "Cairo_jll", "Fontconfig_jll", "FreeType2_jll", "FriBidi_jll", "Glib_jll", "HarfBuzz_jll", "JLLWrappers", "Libdl"]
-git-tree-sha1 = "1912a9f1b9ca55005b03ba075f8e19993583e237"
-registries = "General"
-uuid = "36c8627f-9965-5494-a995-c6b170f724f3"
-version = "1.58.2+0"
-
 [[deps.Parsers]]
 deps = ["Dates", "PrecompileTools"]
 git-tree-sha1 = "e5ae52d1f4f19a9591d615cb0f1ef8d415b40933"
@@ -2549,6 +2798,13 @@ git-tree-sha1 = "62389eeff14780bfe55195b7204c0d8738436d64"
 registries = "General"
 uuid = "ae029012-a4dd-5104-9daa-d747884805df"
 version = "1.3.1"
+
+[[deps.Reseau]]
+deps = ["NetworkOptions", "OpenSSL_jll", "PrecompileTools", "Random", "SHA"]
+git-tree-sha1 = "e3f752800e2037f4dfca55034679ccf4a41a3374"
+registries = "General"
+uuid = "802f3686-a58f-41ce-bb0c-3c43c75bba36"
+version = "1.7.1"
 
 [[deps.RespecializeParams]]
 deps = ["FunctionWrappersWrappers", "PrecompileTools"]
@@ -3043,6 +3299,18 @@ registries = "General"
 uuid = "62fd8b95-f654-4bbd-a8a5-9c27f68ccd50"
 version = "0.1.1"
 
+[[deps.Test]]
+deps = ["InteractiveUtils", "Logging", "Random", "Serialization"]
+uuid = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+version = "1.11.0"
+
+[[deps.ThreadPools]]
+deps = ["Printf", "RecipesBase", "Statistics"]
+git-tree-sha1 = "50cb5f85d5646bc1422aa0238aa5bfca99ca9ae7"
+registries = "General"
+uuid = "b189fb0b-2eb5-4ed4-bc0c-d34c51242431"
+version = "2.1.1"
+
 [[deps.TiffImages]]
 deps = ["CodecZstd", "ColorTypes", "DataStructures", "DocStringExtensions", "FileIO", "FixedPointNumbers", "IndirectArrays", "Inflate", "Mmap", "OffsetArrays", "PkgVersion", "PrecompileTools", "ProgressMeter", "SIMD", "UUIDs"]
 git-tree-sha1 = "caba7c595e8a8c4e9fb72c9b08c14f7a131b7a58"
@@ -3081,6 +3349,13 @@ git-tree-sha1 = "ea3e54c2bdde39062abf5a9758a23735558705e1"
 registries = "General"
 uuid = "781d530d-4396-4725-bb49-402e4bee1e77"
 version = "1.4.0"
+
+[[deps.URIs]]
+deps = ["Serialization"]
+git-tree-sha1 = "eb3b85ca904a1d1647b15acc091b113b8874b648"
+registries = "General"
+uuid = "5c2747f8-b7ea-4ff2-ba2e-563bfd36b1d4"
+version = "1.7.3"
 
 [[deps.UUIDs]]
 deps = ["Random", "SHA"]
@@ -3122,12 +3397,26 @@ version = "1.27.0"
     NaNMath = "77ba4419-2d1f-58cd-9bb1-8ffee604a2e3"
     Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 
+[[deps.WGLMakie]]
+deps = ["Bonito", "Colors", "FileIO", "FreeTypeAbstraction", "GeometryBasics", "Hyperscript", "LinearAlgebra", "Makie", "Observables", "PNGFiles", "PrecompileTools", "RelocatableFolders", "ShaderAbstractions", "StaticArrays"]
+git-tree-sha1 = "798486379d2b1ef502c5f68e18885b8274183b66"
+registries = "General"
+uuid = "276b4fcb-3e11-5398-bf8b-a0c2d153d008"
+version = "0.13.17"
+
 [[deps.WebP]]
 deps = ["CEnum", "ColorTypes", "FileIO", "FixedPointNumbers", "ImageCore", "libwebp_jll"]
 git-tree-sha1 = "aa1ca3c47f119fbdae8770c29820e5e6119b83f2"
 registries = "General"
 uuid = "e3aaa7dc-3e4b-44e0-be63-ffb868ccd7c1"
 version = "0.1.3"
+
+[[deps.WidgetsBase]]
+deps = ["Observables"]
+git-tree-sha1 = "30a1d631eb06e8c868c559599f915a62d55c2601"
+registries = "General"
+uuid = "eead4739-05f7-45a1-878c-cee36b57321c"
+version = "0.1.4"
 
 [[deps.WoodburyMatrices]]
 deps = ["LinearAlgebra", "SparseArrays"]
@@ -3369,6 +3658,7 @@ uuid = "23338594-aafe-5451-b93e-139f81909106"
 
 # ╔═╡ Cell order:
 # ╟─bb649f51-d037-4df1-aaad-dcf858f6094c
+# ╠═e8c9d15f-a05f-424c-867f-45dae8d00f2c
 # ╠═5ece35e0-ed72-11f1-a9c2-0529ed64f266
 # ╟─7b440bea-3607-4594-9ad6-1042527bf4fb
 # ╟─7e4b1c88-4db0-4f44-b336-8c504a459657
@@ -3379,8 +3669,12 @@ uuid = "23338594-aafe-5451-b93e-139f81909106"
 # ╠═c15b6978-cf38-44d4-bc38-bb55b142f0cc
 # ╠═b78dddd9-007e-40a2-9fb3-2a344cc87be0
 # ╠═4b15a378-f8a5-449b-bd23-478710d2d887
-# ╠═107bbc2a-677b-4399-b0d8-4a097bca4896
+# ╟─f007422f-436c-4309-acde-7622de5faa18
 # ╠═c7d168b6-f697-4f50-b9a2-f8251f8451bf
 # ╠═e0e35ab4-d20f-4763-8490-d336674f5463
+# ╠═e211b1a6-c4dd-4138-817c-e06889e233fd
+# ╠═ff7692a2-8049-433b-83bc-9b4bb5c658cf
+# ╠═540b38ce-3382-4c32-b426-a97096ea9617
+# ╠═5bcb6503-a426-4c81-9215-2dafe6cd0366
 # ╟─00000000-0000-0000-0000-000000000001
 # ╟─00000000-0000-0000-0000-000000000002
