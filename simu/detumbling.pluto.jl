@@ -523,8 +523,8 @@ let
 
     Makie.Legend(fig[4, 3], plt_ωxyz)
     
-    plt_ωavg = Makie.Axis(fig[5, 1:2], xlabel = "temps (s)", ylabel = "<ω>")
-    Makie.plot!(plt_ωavg, times, [norm(k.ω) for k in trajectory], color = :red, label="<ω>")
+    plt_ωavg = Makie.Axis(fig[5, 1:2], xlabel = "temps (s)", ylabel = "|ω|")
+    Makie.plot!(plt_ωavg, times, [norm(k.ω) for k in trajectory], color = :red, label="|ω|")
 
     Makie.Legend(fig[5, 3], plt_ωavg)
 
