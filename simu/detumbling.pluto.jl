@@ -551,7 +551,7 @@ let
         ylabel="y (km)",
         zlabel="z (km)",
         aspect=:data,
-        limits=(-1.2earth_radius_num, 1.2earth_radius_num, -1.2earth_radius_num, 1.2earth_radius_num, -1.2earth_radius_num, 1.2earth_radius_num)
+        limits=(-2.0earth_radius_num, 2.0earth_radius_num, -2.0earth_radius_num, 2.0earth_radius_num, -2.0earth_radius_num, 2.0earth_radius_num)
     )
 
     # Surface terrestre
@@ -3900,7 +3900,7 @@ uuid = "23338594-aafe-5451-b93e-139f81909106"
 # ╠═c7d168b6-f697-4f50-b9a2-f8251f8451bf
 # ╠═daf70fe5-1651-44e8-826e-f450e7f59f54
 # ╠═e0e35ab4-d20f-4763-8490-d336674f5463
-# ╟─e211b1a6-c4dd-4138-817c-e06889e233fd
+# ╠═e211b1a6-c4dd-4138-817c-e06889e233fd
 # ╠═5bcb6503-a426-4c81-9215-2dafe6cd0366
 # ╟─00000000-0000-0000-0000-000000000001
 # ╟─00000000-0000-0000-0000-000000000002
