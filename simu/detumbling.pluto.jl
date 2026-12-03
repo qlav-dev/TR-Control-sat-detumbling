@@ -73,8 +73,6 @@ begin
 
     kinds, ns, ms, vals = geomagnetic_data
 
-    const MAXNS = maximum(ns)
-
     const a = 6371.2e3 # Rayon de la terre en km
 
     """
@@ -128,28 +126,46 @@ begin
     """
     Calcule le champ magnétique en r, θ, φ en nT.
     """
-    function magnetic_field(r, θ, φ, ε=1.0e-2)
-        P, dP = legendre_schmidt_with_derivative(MAXNS, θ)
+    const mmax = maximum(ms)
+    const nmax = maximum(ns)
+    const cϕ = Vector{Float64}(undef, mmax + 1) # Allocation des tableaux
+    const sϕ = Vector{Float64}(undef, mmax + 1)
+    const arn = Vector{Float64}(undef, nmax + 1) # Allocation des (a/r)^n
+    
+    function magnetic_field(r, θ, φ)
+        P, dP = legendre_schmidt_with_derivative(nmax, θ)
 
-        q = a / r 
         Br = 0.0
         Bθ = 0.0
         Bφ = 0.0
 
+        q = a/r
+
+        for m in 0:mmax
+            cϕ[m+1] = cos(m * φ)
+            sϕ[m+1] = sin(m * φ)
+        end
+
+        arn[1] = q*q
+        for n in 1:nmax
+            arn[n+1] = arn[n] * q
+        end
+        # arn[i+1] = q^(i+1)
+
+        s = sin(θ)
+
         for i in 1:length(kinds)
 
-            gchs = (kinds[i] == :g ? cos(ms[i] * φ) : sin(ms[i] * φ))
+            gchs = (kinds[i] == :g ? cϕ[ms[i]+1] : sϕ[ms[i]+1])
             n = ns[i]
-            qn2 = q^(n+2)
-            s = sin(θ)
             
-            Br += (n+1) * qn2 * vals[i] * gchs * P[n + 1, ms[i] + 1]
-            Bθ += qn2 * vals[i] * gchs * s * dP[n + 1, ms[i] + 1]
-            Bφ += -(1/s) * qn2 * ms[i] * vals[i] * (kinds[i] == :g ? -sin(ms[i] * φ) : cos(ms[i] * φ)) * P[n + 1, ms[i] + 1]
+            Br += (n+1) * arn[n + 1] * vals[i] * gchs * P[n + 1, ms[i] + 1]
+            Bθ += - arn[n+1] * vals[i] * gchs * dP[n + 1, ms[i] + 1]
+            Bφ += -(1/s) * arn[n+1] * ms[i] * vals[i] * (kinds[i] == :g ? -sϕ[ms[i]+1] : cϕ[ms[i]+1]) * P[n + 1, ms[i] + 1]
 
         end
 
-       return SVector{3}([Br, Bθ, Bφ])
+       return SVector{3}(Br, Bθ, Bφ)
     end
 end
 
@@ -181,12 +197,13 @@ Représentation du satellite / body
 """
 struct Vessel
     mass::Float64                          # masse
-    ω::SVector{3, Float64}                 # Angular velocity vector ω in the frame of the vessel
+    ω::SVector{3, Float64}                 # Angular velocity vector ω in the frame of the vessel.
     position::SVector{3, Float64}          # En cartésien (car J aussi)
     velocity::SVector{3, Float64}          # ...
     acceleration::SVector{3, Float64}      # ...
     J::SMatrix{3, 3, Float64}              # Matrice d'intertie en cartésien
     R::SMatrix{3, 3, Float64}              # La matrice de rotation (sans dimension)
+    invJ::SMatrix{3,3, Float64}
 end
 
 # Constructeur avec unités
@@ -200,7 +217,8 @@ function Vessel_with_units(mass, ω, position, velocity,
         SVector{3,Float64}(ustrip.(u"m/s", velocity)),
         SVector{3,Float64}(ustrip.(u"m/s^2", acceleration)),
         SMatrix{3,3,Float64,9}(ustrip.(u"kg*m^2", J)),
-        SMatrix{3,3,Float64,9}(R)
+        SMatrix{3,3,Float64,9}(R),
+        SMatrix{3,3,Float64,9}(inv(ustrip.(u"kg*m^2", J)))
     )
 end
     
@@ -210,10 +228,13 @@ end
 """
 Renvois la matrice antisymmétrique associée à un vecteur. 
 """
-function skew_mat(vec::SVector{3})
-    x, y, z = vec
-    zro = zero(z)
-    return SMatrix{3,3}([zro; -z; y;; z; zro; -x;; -y; x; zro])
+function skew_mat(v::SVector{3})
+    x, y, z = v
+    return @SMatrix [
+         0.0 -z    y
+         z    0.0 -x
+        -y    x    0.0
+    ]
 end
 
 # ╔═╡ c15b6978-cf38-44d4-bc38-bb55b142f0cc
@@ -239,13 +260,23 @@ end
 
 # Données user
 begin
-
 	
 	# Constantes
 	const G = 6.67430e-11 * u"m^3 * kg^-1 * s^-2" 
 	const earth_mass = 5.972e24 * u"kg" 
 	const earth_radius = 6371.2u"km"
 	const Ω_terre = 2.0 * π / (34*3600.0 + 56*60.0 + 4.1) * u"rad/s"
+
+	# Données numériques. Ne pas toucher 
+	const O = @SVector [0.0, 0.0, 0.0]
+	const e_x = @SVector [1, 0, 0]
+	const e_y = @SVector [0, 1, 0]
+	const e_z = @SVector [0, 0, 1]
+
+	const G_num = ustrip(u"m^3 * kg^-1 * s^-2", G)
+	const earth_mass_num = ustrip(u"kg", earth_mass)
+	const earth_radius_num = ustrip(u"m", earth_radius)
+	const Ω_terre_num = ustrip(u"rad/s", Ω_terre)	
 	
 	# Données fixes du satellite
 	const mass = 10000.0u"kg"
@@ -257,37 +288,55 @@ begin
 					      0u"kg*m^2" 0u"kg*m^2" (0.5 * mass * radius^2)])
 
 	# Données de l'orbite (circulaire pour le moment)
-	orbit_height = 1000.0u"km"
-	const ν = ustrip(u"m/s", sqrt(earth_mass*G / (orbit_height + earth_radius))) # Vitesse orb circ
+	orbit_height = 10000.0u"km"
+	const ν = sqrt(earth_mass*G / (orbit_height + earth_radius)) # Vitesse orb circ
+
+
+	const init_radius = orbit_height + earth_radius
+	const init_θ = π/4 * u"rad"
+	const init_φ = 0.0 * u"rad"
+	init_position = spherical_to_cartesian(SVector{3}([init_radius, init_θ, init_φ]))
 
 	
 	body::Vessel = Vessel_with_units(
 		mass, # Mass
 		SVector{3}([.001u"rad/s", 0.002u"rad/s", 0.01u"rad/s"]), # angular speed 
-		spherical_to_cartesian(SVector{3}([orbit_height + earth_radius, π / 4 * u"rad", 0.0u"rad"])), # Position
-		SVector{3}([0.0u"m*s^-1", ν * u"m*s^-1", 0.0u"m*s^-1"]), # Velocity (Orbite a 7k km circulaire du centre, par kepler)
+
+		# Comme on se place dans un referenciel dans lequel la terre est fixe, il faut donner la bonne vitesse d'entrainement au satellite, d'où 
+		# le terme en plus
+		init_position, # Position
+		SVector{3}(ν * [-sin(init_φ), cos(init_φ), 0.0] .- (Ω_terre * e_z) × init_position), # Velocity (Orbite a 7k km circulaire du centre, par kepler)
 		SVector{3}([0.0u"m*s^-2", 0.0u"m*s^-2", 0.0u"m*s^-2"]), # Acceleration
 		J_cylindre, # Inertia matrix
 		  SMatrix{3,3}([1.0 0.0 0.0; 0.0 1.0 0.0; 0.0 0.0 1.0]) # Rotation matrix (b_i = Rb)
 	)
 end
 
-# ╔═╡ 996e6f28-ee81-464f-9179-68544a0975b6
-# Données numériques. Ne pas toucher 
-begin
-	const O = @SVector [0.0, 0.0, 0.0]
-	const e_x = @SVector [1, 0, 0]
-	const e_y = @SVector [0, 1, 0]
-	const e_z = @SVector [0, 0, 1]
-
-	const G_num = ustrip(u"m^3 * kg^-1 * s^-2", G)
-	const earth_mass_num = ustrip(u"kg", earth_mass)
-	const earth_radius_num = ustrip(u"m", earth_radius)
-	const Ω_terre_num = ustrip(u"rad/s", Ω_terre)	
-end
-
 # ╔═╡ ee7de608-7492-43c5-8848-90b2a0b19e33
+# Transforme un vecteur exprimé en sphérique en cartésien.
+function spherical_vector_to_cartesian(B, θ, φ)
+    Br, Bθ, Bφ = B
 
+    ex = SVector(
+        sin(θ)*cos(φ),
+        sin(θ)*sin(φ),
+        cos(θ)
+    )
+
+    eθ = SVector(
+        cos(θ)*cos(φ),
+        cos(θ)*sin(φ),
+        -sin(θ)
+    )
+
+    eφ = SVector(
+        -sin(φ),
+        cos(φ),
+        0.0
+    )
+
+    return Br*ex + Bθ*eθ + Bφ*eφ
+end
 
 # ╔═╡ 5c149545-f493-4960-8f3a-ea00a5f034b5
 md"""
@@ -323,7 +372,7 @@ Ainsi, d'un pas à l'autre, on conserve l'orthonormalité de $R$ (Par antisymmet
 # ╔═╡ 9d5ad1b3-f6d9-4557-8579-6748ff54a58e
 md"""
 Il faut de plus prendre en compte la rotation de la terre. 
-Dans notre cas, on se place dans un référentiel en rotation d'axe fixe $$\Delta = P_{\text{sud}}P_{\text{nord}}$$ "en même temps que la terre", pour que la longitude reste correcte. 
+Dans notre cas, on se place dans un référentiel dans lequel la terre est fixe (ECEF). Donc on prend en compte les entrainements le long de l'axe $$\Delta = P_{\text{sud}}P_{\text{nord}}$$ .
 
 Ainsi, l'acceleration d'entrainement vaut 
 
@@ -353,18 +402,18 @@ begin
 
     function update_vessel(ves; dt = 0.01u"s")
         dt = ustrip(u"s", dt)
-        
-    	R = ves.R * rotation_increment(ves.ω, dt)
-    	J = ves.J
+
+        ω_rel = ves.ω - ves.R' * (Ω_terre_num * e_z) # ω dans le referentiel ECEF
+    	R = ves.R * rotation_increment(ω_rel, dt)
     
     	# R_check = norm(R * R' - I)
     	# println(R_check)
 
-        r, θ, φ = cartesian_to_spherical(ves.position)
+        r = norm(ves.position)
 
     
     	# Acceleration d'entrainement et de coriolis
-    	a_e = -(Ω_terre_num ^ 2 )* ves.position[3] * ves.position / (r)
+    	a_e = -(Ω_terre_num ^ 2 ) * (ves.position .- (ves.position ⋅ e_z) * e_z)
     	a_c = 2Ω_terre_num * (e_z × ves.velocity)
     
     	# Comme le champ mag ne travaille pas 
@@ -376,43 +425,73 @@ begin
     	# à l'aide de la dynamique du système: On omet le controle pour le moment.
     	#ω = ves.ω + dt * inv(J) * ((J * ves.ω) × ves.ω)
     
-    	k = 2000.0
+    	k = 2*10e6
     	M = ves.J #### SI modifié, il faut alors modifier l'éq de ω !!
+        Mm1 = ves.invJ
+
+        r, θ, φ = cartesian_to_spherical(ves.position)
     
     	# On prend en compte le controle 
-    	b = spherical_to_cartesian(magnetic_field(r, θ, φ) * 1e-9)
-    
-    	# Equation sur Ω réecrite en ω
-    	# Pour accelerer, b_×^2 x = b ^ (b ^ x)
+    	b_i = spherical_vector_to_cartesian(magnetic_field(r, θ, φ) * 1e-9, θ, φ)
+        b = R' * b_i
         
-    	ω = ves.ω + k * dt * cross(b, cross(b, ves.ω))
+        τ = k * b × (M * ves.ω / sqrt(1.0 + norm(M * ves.ω)^2)) # Loi saturée
+        # τ = k * b × (M * ves.ω) # Loi nominale
+        f(ω) = ves.invJ * ((ves.J * ω) × ω + b × τ) # On utilise un schéma d'ordre 4 (runge kutta)
+
+        k1 = f(ves.ω)
+        k2 = f(ves.ω + k1 * dt / 2.0)
+        k3 = f(ves.ω + k2 * dt / 2.0)
+        k4 = f(ves.ω + dt * k3)
+
+        ω_out = ves.ω + dt/6 * (k1 + 2k2 + 2k3 + k4)
     	
-    	return Vessel(ves.mass, ω, pos, v, acc, J, R)
+    	return Vessel(ves.mass, ω_out, pos, v, acc, ves.J, R, ves.invJ)
     end
+end
+
+# ╔═╡ daf70fe5-1651-44e8-826e-f450e7f59f54
+# Données conservées par la simu
+begin
+	struct VesselData
+		ω::SVector{3, Float64}
+		position::SVector{3, Float64}
+		velocity::SVector{3, Float64}
+		R::SMatrix{3, 3, Float64}
+	end
+
+	function VesselData(ves::Vessel)
+		return VesselData(
+			ves.ω,
+			ves.position,
+			ves.velocity,
+			ves.R,
+		)
+	end
 end
 
 # ╔═╡ e0e35ab4-d20f-4763-8490-d336674f5463
 # Calcul de la simulation
 begin
-	const N = 3000000
-	const dt = 300.0u"ms" 
-	const write_N = 10000 # écriture mémoire tous les write_N
+	const N::Int = 60000
+	const dt = 10000.0u"ms" 
+	const write_N::Int = 1200 # Combien d'écritures mémoire
 	
 	local state = body
-	trajectory = Vector{typeof(body)}()
+	trajectory = Vector{VesselData}()
 	sizehint!(trajectory, N ÷ write_N + 1)
-	push!(trajectory, state)
+	push!(trajectory, VesselData(state))
 	
 	for i in 1:N
-	    state = update_vessel(state, dt = dt)
-	    if i % write_N == 0
-	        push!(trajectory, state) 
+	    state = update_vessel(state; dt = dt)
+	    if i % (N ÷ write_N) == 0
+	        push!(trajectory, VesselData(state))
 	    end
 	end
 
 	iterations = 0:((length(trajectory)) - 1)
 
-	times = [uconvert(u"s" ,(i - 1) * write_N * dt) for i in 1:((length(trajectory)))]
+	times = [uconvert(u"s" ,(i - 1) * (N ÷ write_N) * dt) for i in 1:((length(trajectory)))]
 
 	X = [k.position[1] for k in trajectory]
 	Y = [k.position[2] for k in trajectory]
@@ -432,12 +511,23 @@ let
     rotation = cat([k.R for k in trajectory]..., dims=3) # 3x3xN
 
     # Main figure
-    fig = Makie.Figure(size=(1400, 1000))
+    fig = Makie.Figure(size=(1400, 1400))
 
     # Graph 
-    plt = Makie.Axis(fig[4, 1:2], xlabel = "temps (s)", ylabel = "<ω>")
+    plt_ωxyz = Makie.Axis(fig[4, 1:2], xlabel = "temps (s)", ylabel = "rad.s^-1")
 
-    Makie.plot!(plt, times, [norm(k.ω) for k in trajectory])
+    #Makie.plot!(plt, times, [norm(k.ω) for k in trajectory], color = :orange)
+    Makie.plot!(plt_ωxyz, times, [k.ω[1] for k in trajectory], color = :red, label="ω_x")
+    Makie.plot!(plt_ωxyz, times, [k.ω[2] for k in trajectory], color = :green, label = "ω_y")
+    Makie.plot!(plt_ωxyz, times, [k.ω[3] for k in trajectory], color = :blue, label = "ω_z")
+
+    Makie.Legend(fig[4, 3], plt_ωxyz)
+    
+    plt_ωavg = Makie.Axis(fig[5, 1:2], xlabel = "temps (s)", ylabel = "<ω>")
+    Makie.plot!(plt_ωavg, times, [norm(k.ω) for k in trajectory], color = :red, label="<ω>")
+
+    Makie.Legend(fig[5, 3], plt_ωavg)
+
     
 
     # Slider
@@ -3796,21 +3886,21 @@ uuid = "23338594-aafe-5451-b93e-139f81909106"
 # ╟─e8c9d15f-a05f-424c-867f-45dae8d00f2c
 # ╠═5ece35e0-ed72-11f1-a9c2-0529ed64f266
 # ╟─7b440bea-3607-4594-9ad6-1042527bf4fb
-# ╠═7e4b1c88-4db0-4f44-b336-8c504a459657
+# ╟─7e4b1c88-4db0-4f44-b336-8c504a459657
 # ╟─e999f121-dc45-4001-87e2-9d34c991efcb
 # ╠═a77ebb89-1548-457f-a298-a0436c1f5dc9
 # ╠═9a203def-d320-4aae-ac5d-c26b3cfb2016
 # ╠═ff53630a-8402-4671-a383-2ce0b8200fe2
-# ╠═996e6f28-ee81-464f-9179-68544a0975b6
 # ╠═c15b6978-cf38-44d4-bc38-bb55b142f0cc
 # ╠═b78dddd9-007e-40a2-9fb3-2a344cc87be0
 # ╠═ee7de608-7492-43c5-8848-90b2a0b19e33
 # ╟─5c149545-f493-4960-8f3a-ea00a5f034b5
 # ╟─f007422f-436c-4309-acde-7622de5faa18
-# ╟─9d5ad1b3-f6d9-4557-8579-6748ff54a58e
+# ╠═9d5ad1b3-f6d9-4557-8579-6748ff54a58e
 # ╠═c7d168b6-f697-4f50-b9a2-f8251f8451bf
+# ╠═daf70fe5-1651-44e8-826e-f450e7f59f54
 # ╠═e0e35ab4-d20f-4763-8490-d336674f5463
-# ╠═e211b1a6-c4dd-4138-817c-e06889e233fd
+# ╟─e211b1a6-c4dd-4138-817c-e06889e233fd
 # ╠═5bcb6503-a426-4c81-9215-2dafe6cd0366
 # ╟─00000000-0000-0000-0000-000000000001
 # ╟─00000000-0000-0000-0000-000000000002
