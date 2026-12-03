@@ -75,7 +75,7 @@ begin
 
     const MAXNS = maximum(ns)
 
-    const a = 6371.2u"km"
+    const a = 6371.2e3 # Rayon de la terre en km
 
     """
     Calcule la table des P_n^m(cosθ) et sa dérivées DE θ semi-normalisés Schmidt, pour n=0..N, m=0..n.
@@ -126,7 +126,7 @@ begin
     end
 
     """
-    Calcule le champ magnétique en r, θ, φ, depuis le potentiel magnétique scalaire en sphérique. Utilise la dérivée centrée
+    Calcule le champ magnétique en r, θ, φ en nT.
     """
     function magnetic_field(r, θ, φ, ε=1.0e-2)
         P, dP = legendre_schmidt_with_derivative(MAXNS, θ)
@@ -149,7 +149,7 @@ begin
 
         end
 
-       return SVector{3}([Br, Bθ, Bφ] * u"nT")
+       return SVector{3}([Br, Bθ, Bφ])
     end
 end
 
@@ -174,17 +174,36 @@ $$B_\varphi = -\dfrac{1}{r\sin \theta} \dfrac{\partial V}{\partial \varphi} = -\
 
 
 # ╔═╡ a77ebb89-1548-457f-a298-a0436c1f5dc9
+begin
+
 """
 Représentation du satellite / body
 """
 struct Vessel
-    mass::typeof(1.0u"kg")                     # masse
-    ω::SVector{3, typeof(1.0u"rad/s")}             # Angular velocity vector ω in the frame of the vessel
-    position::SVector{3, typeof(1.0u"m")}          # En cartésien (car J aussi)
-    velocity::SVector{3, typeof(1.0u"m/s")}        # ...
-    acceleration::SVector{3, typeof(1.0u"m/s^2")}  # ...
-    J::SMatrix{3, 3, typeof(1.0u"kg*m^2")}            # Matrice d'intertie en cartésien
-    R::SMatrix{3, 3, Float64}                         # La matrice de rotation (sans dimension)
+    mass::Float64                          # masse
+    ω::SVector{3, Float64}                 # Angular velocity vector ω in the frame of the vessel
+    position::SVector{3, Float64}          # En cartésien (car J aussi)
+    velocity::SVector{3, Float64}          # ...
+    acceleration::SVector{3, Float64}      # ...
+    J::SMatrix{3, 3, Float64}              # Matrice d'intertie en cartésien
+    R::SMatrix{3, 3, Float64}              # La matrice de rotation (sans dimension)
+end
+
+# Constructeur avec unités
+function Vessel_with_units(mass, ω, position, velocity,
+                           acceleration, J, R)
+
+    return Vessel(
+        Float64(ustrip(u"kg", mass)),
+        SVector{3,Float64}(ustrip.(u"rad/s", ω)),
+        SVector{3,Float64}(ustrip.(u"m", position)),
+        SVector{3,Float64}(ustrip.(u"m/s", velocity)),
+        SVector{3,Float64}(ustrip.(u"m/s^2", acceleration)),
+        SMatrix{3,3,Float64,9}(ustrip.(u"kg*m^2", J)),
+        SMatrix{3,3,Float64,9}(R)
+    )
+end
+    
 end
 
 # ╔═╡ 9a203def-d320-4aae-ac5d-c26b3cfb2016
@@ -196,16 +215,6 @@ function skew_mat(vec::SVector{3})
     zro = zero(z)
     return SMatrix{3,3}([zro; -z; y;; z; zro; -x;; -y; x; zro])
 end
-
-# ╔═╡ 5c149545-f493-4960-8f3a-ea00a5f034b5
-md"""
-La closed loop est, avec $\Omega = RJ\omega$, 
-
-$$\dot \Omega = - kb_{i\times}b_{i\times}^{\top} RMJ^{-1}R^{\top}\Omega$$
-
-Avec $M = J$ ou $M = I$, $0$ est globalement asymtotiquement stable.
-"""
-
 
 # ╔═╡ c15b6978-cf38-44d4-bc38-bb55b142f0cc
 function cartesian_to_spherical(vect::SVector{3})
@@ -227,16 +236,15 @@ function spherical_to_cartesian(vect::SVector{3})
 end
 
 # ╔═╡ ff53630a-8402-4671-a383-2ce0b8200fe2
+
+# Données user
 begin
-	const O = @SVector [0.0, 0.0, 0.0]
-	const e_x = @SVector [1, 0, 0]
-	const e_y = @SVector [0, 1, 0]
-	const e_z = @SVector [0, 0, 1]
+
 	
 	# Constantes
 	const G = 6.67430e-11 * u"m^3 * kg^-1 * s^-2" 
 	const earth_mass = 5.972e24 * u"kg" 
-	const earth_radius = 6371.0u"km"
+	const earth_radius = 6371.2u"km"
 	const Ω_terre = 2.0 * π / (34*3600.0 + 56*60.0 + 4.1) * u"rad/s"
 	
 	# Données fixes du satellite
@@ -253,9 +261,9 @@ begin
 	const ν = ustrip(u"m/s", sqrt(earth_mass*G / (orbit_height + earth_radius))) # Vitesse orb circ
 
 	
-	body::Vessel = Vessel(
+	body::Vessel = Vessel_with_units(
 		mass, # Mass
-		SVector{3}([.1u"rad/s", 0.2u"rad/s", 0.1u"rad/s"]), # angular speed 
+		SVector{3}([.001u"rad/s", 0.002u"rad/s", 0.01u"rad/s"]), # angular speed 
 		spherical_to_cartesian(SVector{3}([orbit_height + earth_radius, π / 4 * u"rad", 0.0u"rad"])), # Position
 		SVector{3}([0.0u"m*s^-1", ν * u"m*s^-1", 0.0u"m*s^-1"]), # Velocity (Orbite a 7k km circulaire du centre, par kepler)
 		SVector{3}([0.0u"m*s^-2", 0.0u"m*s^-2", 0.0u"m*s^-2"]), # Acceleration
@@ -264,12 +272,31 @@ begin
 	)
 end
 
-# ╔═╡ 4b15a378-f8a5-449b-bd23-478710d2d887
-function magnetic_field(vess::Vessel)
-	return magnetic_field(cartesian_to_spherical(vess.position)...)
+# ╔═╡ 996e6f28-ee81-464f-9179-68544a0975b6
+# Données numériques. Ne pas toucher 
+begin
+	const O = @SVector [0.0, 0.0, 0.0]
+	const e_x = @SVector [1, 0, 0]
+	const e_y = @SVector [0, 1, 0]
+	const e_z = @SVector [0, 0, 1]
+
+	const G_num = ustrip(u"m^3 * kg^-1 * s^-2", G)
+	const earth_mass_num = ustrip(u"kg", earth_mass)
+	const earth_radius_num = ustrip(u"m", earth_radius)
+	const Ω_terre_num = ustrip(u"rad/s", Ω_terre)	
 end
 
 # ╔═╡ ee7de608-7492-43c5-8848-90b2a0b19e33
+
+
+# ╔═╡ 5c149545-f493-4960-8f3a-ea00a5f034b5
+md"""
+La closed loop est, avec $\Omega = RJ\omega$, 
+
+$$\dot \Omega = - kb_{i\times}b_{i\times}^{\top} RMJ^{-1}R^{\top}\Omega$$
+
+Avec $M = J$ ou $M = I$, $0$ est globalement asymtotiquement stable.
+"""
 
 
 # ╔═╡ f007422f-436c-4309-acde-7622de5faa18
@@ -325,20 +352,23 @@ begin
     end
 
     function update_vessel(ves; dt = 0.01u"s")
+        dt = ustrip(u"s", dt)
+        
     	R = ves.R * rotation_increment(ves.ω, dt)
     	J = ves.J
     
     	# R_check = norm(R * R' - I)
     	# println(R_check)
-    
-    	r = norm(ves.position)
+
+        r, θ, φ = cartesian_to_spherical(ves.position)
+
     
     	# Acceleration d'entrainement et de coriolis
-    	a_e = -(Ω_terre ^ 2 )* ves.position[3] * ves.position / (r)
-    	a_c = 2Ω_terre * (e_z × ves.velocity)
+    	a_e = -(Ω_terre_num ^ 2 )* ves.position[3] * ves.position / (r)
+    	a_c = 2Ω_terre_num * (e_z × ves.velocity)
     
     	# Comme le champ mag ne travaille pas 
-    	acc = -G * earth_mass * ves.position / (r ^ 3) - a_e - a_c
+    	acc = -G_num * earth_mass_num * ves.position / (r ^ 3) - a_e - a_c # Est-ce que le champ magnetique apparait ?
     
     	v = ves.velocity + dt * acc
     	pos = ves.position + dt * v
@@ -346,13 +376,11 @@ begin
     	# à l'aide de la dynamique du système: On omet le controle pour le moment.
     	#ω = ves.ω + dt * inv(J) * ((J * ves.ω) × ves.ω)
     
-    	r, θ, φ = cartesian_to_spherical(ves.position)
-    
-    	k = 200.0u"s^(-1)"
+    	k = 2000.0
     	M = ves.J #### SI modifié, il faut alors modifier l'éq de ω !!
     
     	# On prend en compte le controle 
-    	b = spherical_to_cartesian(ustrip.(u"T", magnetic_field(r, θ, φ)))
+    	b = spherical_to_cartesian(magnetic_field(r, θ, φ) * 1e-9)
     
     	# Equation sur Ω réecrite en ω
     	# Pour accelerer, b_×^2 x = b ^ (b ^ x)
@@ -366,9 +394,9 @@ end
 # ╔═╡ e0e35ab4-d20f-4763-8490-d336674f5463
 # Calcul de la simulation
 begin
-	const N = 1000
-	const dt = 3000.0u"ms" 
-	const write_N = 100 # écriture mémoire tous les write_N
+	const N = 3000000
+	const dt = 300.0u"ms" 
+	const write_N = 10000 # écriture mémoire tous les write_N
 	
 	local state = body
 	trajectory = Vector{typeof(body)}()
@@ -384,43 +412,37 @@ begin
 
 	iterations = 0:((length(trajectory)) - 1)
 
+	times = [uconvert(u"s" ,(i - 1) * write_N * dt) for i in 1:((length(trajectory)))]
+
 	X = [k.position[1] for k in trajectory]
 	Y = [k.position[2] for k in trajectory]
 	Z = [k.position[3] for k in trajectory]
 end
 
-# ╔═╡ f05a1fd2-143a-4f09-b70a-2027fb2664d5
-# ╠═╡ disabled = true
-#=╠═╡
-let
-	using BenchmarkTools
-
-	update_vessel(body, dt=dt) # warm-up
-	
-	@btime update_vessel($body, dt=$dt)
-end
-  ╠═╡ =#
-
 # ╔═╡ e211b1a6-c4dd-4138-817c-e06889e233fd
 # Affichage des résultats
 let
-    # Earth radius
-    Re = ustrip(u"km", earth_radius)
 
     # Convert trajectory to km
-    Xkm = ustrip.(u"km", X)
-    Ykm = ustrip.(u"km", Y)
-    Zkm = ustrip.(u"km", Z)
+    Xkm = X
+    Ykm = Y
+    Zkm = Z
 
     # Satellite rotations
     rotation = cat([k.R for k in trajectory]..., dims=3) # 3x3xN
 
     # Main figure
-    fig = Makie.Figure(size=(1400, 700))
+    fig = Makie.Figure(size=(1400, 1000))
+
+    # Graph 
+    plt = Makie.Axis(fig[4, 1:2], xlabel = "temps (s)", ylabel = "<ω>")
+
+    Makie.plot!(plt, times, [norm(k.ω) for k in trajectory])
+    
 
     # Slider
     slidergrid = SliderGrid(fig[2, 1:2],
-    (label = "Temps", format = v -> @sprintf("%0.f", uconvert(u"s" ,(v - 1) * write_N * dt)), range = 1:length(trajectory), startvalue = 1, update_while_dragging = true)
+    (label = "Temps", format = v -> @sprintf("%0.f", times[v]), range = 1:length(trajectory), startvalue = 1, update_while_dragging = true)
         ,)
 
     s = slidergrid.sliders[1]
@@ -439,18 +461,18 @@ let
         ylabel="y (km)",
         zlabel="z (km)",
         aspect=:data,
-        limits=(-1.2Re, 1.2Re, -1.2Re, 1.2Re, -1.2Re, 1.2Re)
+        limits=(-1.2earth_radius_num, 1.2earth_radius_num, -1.2earth_radius_num, 1.2earth_radius_num, -1.2earth_radius_num, 1.2earth_radius_num)
     )
 
     # Surface terrestre
     θg = range(0, π,  length=20)     # colatitude
     ϕg = range(0, 2π, length=20)     # longitude
     
-    xe = Re .* sin.(θg) .* cos.(ϕg)'
-    ye = Re .* sin.(θg) .* sin.(ϕg)'
-    ze = Re .* cos.(θg) .* ones(length(ϕg))'
+    xe = a .* sin.(θg) .* cos.(ϕg)'
+    ye = a .* sin.(θg) .* sin.(ϕg)'
+    ze = a .* cos.(θg) .* ones(length(ϕg))'
     
-    Bmag = [ustrip(u"nT", norm(magnetic_field(Re * u"km", θg[i] * u"rad", ϕg[j] * u"rad")))
+    Bmag = [norm(magnetic_field(a, θg[i], ϕg[j]))
             for i in axes(xe,1), j in axes(xe,2)]
     
     Makie.surface!(
@@ -473,7 +495,7 @@ let
     )
 
     # Marqueur pour le sat
-    Makie.meshscatter!(ax1, Makie.lift(t -> Makie.Point3f(Xkm[t], Ykm[t], Zkm[t]), s.value), color=:orange, markersize=200)
+    Makie.meshscatter!(ax1, Makie.lift(t -> Makie.Point3f(Xkm[t], Ykm[t], Zkm[t]), s.value), color=:orange, markersize=4e5)
 
 
     # Vue locale du satellite, interactive (observables...)
@@ -524,7 +546,7 @@ let
         Makie.lift(c -> c[3], cylinder),
         color = :gray,
         alpha = 0.5,
-        shading = Makie.MultiLightShading,
+        #shading = Makie.MultiLightShading,
         backlight = 1.0f0,   # prevents back faces from being lit dark
     )
 
@@ -547,7 +569,6 @@ end
 # ╔═╡ 00000000-0000-0000-0000-000000000001
 PLUTO_PROJECT_TOML_CONTENTS = """
 [deps]
-BenchmarkTools = "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"
 Integrals = "de52edbc-65ea-441a-8357-d3a637375a31"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 Makie = "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"
@@ -559,7 +580,6 @@ WGLMakie = "276b4fcb-3e11-5398-bf8b-a0c2d153d008"
 XLSX = "fdbf4ff8-1666-58a4-91e7-1b58723a45e0"
 
 [compat]
-BenchmarkTools = "~1.8.0"
 Integrals = "~5.5.4"
 Makie = "~0.24.17"
 OrdinaryDiffEq = "~7.8.1"
@@ -575,7 +595,7 @@ PLUTO_MANIFEST_TOML_CONTENTS = """
 
 julia_version = "1.13.4"
 manifest_format = "2.1"
-project_hash = "3003eb05307e3b7610ddd79bbf81c3a902a46f75"
+project_hash = "61f957fa3be76780be3f4da731b0de81a34152f5"
 
 [[deps.ADTypes]]
 deps = ["PrecompileTools"]
@@ -777,13 +797,6 @@ git-tree-sha1 = "8c290a1b223deaeea9aea44b235d24546da8eb98"
 registries = "General"
 uuid = "18cc8868-cbac-4acf-b575-c8ff214dc66f"
 version = "1.4.0"
-
-[[deps.BenchmarkTools]]
-deps = ["Compat", "JSON", "Logging", "PrecompileTools", "Printf", "Profile", "Statistics", "UUIDs"]
-git-tree-sha1 = "9670d3febc2b6da60a0ae57846ba74670290653f"
-registries = "General"
-uuid = "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"
-version = "1.8.0"
 
 [[deps.BinaryHeaps]]
 deps = ["PrecompileTools"]
@@ -2756,11 +2769,6 @@ deps = ["Unicode"]
 uuid = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 version = "1.11.0"
 
-[[deps.Profile]]
-deps = ["StyledStrings"]
-uuid = "9abbd945-dff8-562f-b5e8-e1ebf5ef1b79"
-version = "1.11.0"
-
 [[deps.ProgressMeter]]
 deps = ["Printf"]
 git-tree-sha1 = "ce5ba3edfdeba107a721748d53b5f5887f415853"
@@ -3792,18 +3800,17 @@ uuid = "23338594-aafe-5451-b93e-139f81909106"
 # ╟─e999f121-dc45-4001-87e2-9d34c991efcb
 # ╠═a77ebb89-1548-457f-a298-a0436c1f5dc9
 # ╠═9a203def-d320-4aae-ac5d-c26b3cfb2016
-# ╟─5c149545-f493-4960-8f3a-ea00a5f034b5
 # ╠═ff53630a-8402-4671-a383-2ce0b8200fe2
+# ╠═996e6f28-ee81-464f-9179-68544a0975b6
 # ╠═c15b6978-cf38-44d4-bc38-bb55b142f0cc
 # ╠═b78dddd9-007e-40a2-9fb3-2a344cc87be0
-# ╠═4b15a378-f8a5-449b-bd23-478710d2d887
 # ╠═ee7de608-7492-43c5-8848-90b2a0b19e33
+# ╟─5c149545-f493-4960-8f3a-ea00a5f034b5
 # ╟─f007422f-436c-4309-acde-7622de5faa18
 # ╟─9d5ad1b3-f6d9-4557-8579-6748ff54a58e
 # ╠═c7d168b6-f697-4f50-b9a2-f8251f8451bf
-# ╠═f05a1fd2-143a-4f09-b70a-2027fb2664d5
 # ╠═e0e35ab4-d20f-4763-8490-d336674f5463
-# ╟─e211b1a6-c4dd-4138-817c-e06889e233fd
+# ╠═e211b1a6-c4dd-4138-817c-e06889e233fd
 # ╠═5bcb6503-a426-4c81-9215-2dafe6cd0366
 # ╟─00000000-0000-0000-0000-000000000001
 # ╟─00000000-0000-0000-0000-000000000002
